@@ -24,6 +24,32 @@ export interface AudioTrack {
   readonly clips: readonly AudioClip[];
 }
 
+export interface NoteEvent {
+  readonly id: string;
+  readonly startTick: number;
+  readonly durationTick: number;
+  readonly pitch: number;
+  readonly velocity: number;
+}
+
+export interface NoteClip {
+  readonly kind: "notes";
+  readonly id: string;
+  readonly name: string;
+  readonly startTick: number;
+  readonly durationTick: number;
+  readonly notes: readonly NoteEvent[];
+}
+
+export interface InstrumentTrack {
+  readonly kind: "instrument";
+  readonly id: string;
+  readonly name: string;
+  readonly gain: number;
+  readonly pan: number;
+  readonly clips: readonly NoteClip[];
+}
+
 export interface ProjectDocument {
   readonly schemaVersion: typeof PROJECT_SCHEMA_VERSION;
   readonly id: string;
@@ -31,7 +57,7 @@ export interface ProjectDocument {
   readonly sampleRate: number;
   readonly ppq: number;
   readonly tempoMap: readonly TempoEvent[];
-  readonly tracks: readonly AudioTrack[];
+  readonly tracks: readonly (AudioTrack | InstrumentTrack)[];
 }
 
 export function createEmptyProject(id: string, name = "Untitled Project"): ProjectDocument {
@@ -53,4 +79,13 @@ export interface ProjectCommand {
 
 export function applyCommand(project: ProjectDocument, command: ProjectCommand): ProjectDocument {
   return command.apply(project);
+}
+
+const NOTE_NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"] as const;
+
+export function midiNoteName(pitch: number): string {
+  const normalizedPitch = Math.round(pitch);
+  const noteName = NOTE_NAMES[((normalizedPitch % 12) + 12) % 12];
+  const octave = Math.floor(normalizedPitch / 12) - 1;
+  return `${noteName}${octave}`;
 }

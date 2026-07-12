@@ -8,6 +8,7 @@
   },
   "include": ["src", "vite.config.ts"],
   "references": [
+    { "path": "../../packages/audio-engine" },
     { "path": "../../packages/daw-model" },
     { "path": "../../packages/timeline-renderer" }
   ]
