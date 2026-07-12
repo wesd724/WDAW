@@ -10,6 +10,7 @@
   "references": [
     { "path": "../../packages/audio-engine" },
     { "path": "../../packages/daw-model" },
+    { "path": "../../packages/project-storage" },
     { "path": "../../packages/timeline-renderer" }
   ]
 }

@@ -38,7 +38,20 @@ audio-engine/src/
   drum-synth.ts   절차적 드럼 공식과 Web Audio 그래프
 ```
 
-웹 UI도 `App.tsx`가 화면을 조립하고 `PianoRollCanvas.tsx`, `SustainLane.tsx`, `DrumPads.tsx`, `editor-store.ts`가 각각 노트 Canvas 제스처, CC64 자동화 레인, 드럼 패드 및 편집 상태를 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을, `DrumPads.tsx`는 드럼 미리듣기를 담당합니다. `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+
+## 자유 플레이리스트 모델
+
+플레이리스트의 트랙은 악기나 오디오 입력에 묶인 채널이 아니라 시간축의 가로 공간입니다. 패턴이 자신이 재생할 악기와 연주 데이터를 소유하고, 패턴 클립은 트랙과 시작 위치에서 그 패턴을 참조합니다. 따라서 같은 트랙에 서로 다른 악기의 패턴이나 향후 오디오 클립을 나란히 배치할 수 있습니다.
+
+```text
+ProjectDocument
+  instruments[]
+  patterns[] ──────── 악기 참조 + 노트/CC 데이터
+  playlist
+    tracks[] ─────── 자유 용도의 가로 레인
+    clips[] ──────── trackId + patternId + 시작/길이
+```
 
 ## UI
 
@@ -62,7 +75,8 @@ React는 애플리케이션 외형과 접근 가능한 컨트롤을 렌더링합
 
 ```ts
 interface ProjectRepository {
-  load(projectId: string): Promise<ProjectDocument>;
+  list(): Promise<readonly ProjectDocument[]>;
+  load(projectId: string): Promise<ProjectDocument | undefined>;
   save(project: ProjectDocument): Promise<void>;
 }
 
@@ -72,7 +86,7 @@ interface AssetStore {
 }
 ```
 
-로컬 어댑터는 IndexedDB와 OPFS를 사용합니다. 향후 원격 어댑터는 Fastify와 통신합니다. 동기화는 로컬 내구성을 대체하는 기능이 아니라 그 위에 추가되는 계층입니다.
+현재 프로젝트 문서는 IndexedDB 어댑터가 저장하며 편집 후 450ms 동안 변경이 없으면 자동 저장합니다. OPFS 에셋 어댑터는 오디오 가져오기를 구현할 때 추가합니다. 향후 원격 어댑터는 Fastify와 통신합니다. 동기화는 로컬 내구성을 대체하는 기능이 아니라 그 위에 추가되는 계층입니다.
 
 ## 향후 백엔드
 
