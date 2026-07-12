@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { WebAudioSynth } from "@wdaw/audio-engine";
+import { WebAudioDrumSynth, WebAudioSynth, type DrumSound } from "@wdaw/audio-engine";
 import { midiNoteName } from "@wdaw/daw-model";
+import { DrumPads } from "./DrumPads";
 import { PianoRollCanvas } from "./PianoRollCanvas";
 import {
   MAX_BARS,
@@ -13,6 +14,7 @@ import {
 } from "./editor-store";
 
 const synth = new WebAudioSynth();
+const drumSynth = new WebAudioDrumSynth();
 
 function formatNoteLength(durationTick: number): string {
   const wholeNoteTicks = PPQ * 4;
@@ -26,6 +28,7 @@ function formatNoteLength(durationTick: number): string {
 export function App() {
   const {
     notes,
+    sustainEvents,
     selectedNoteIds,
     inputPitch,
     inputVelocity,
@@ -33,13 +36,16 @@ export function App() {
     bpm,
     totalBars,
     snapDivision,
+    sustainEnabled,
     clearAllNotes: clearAllNotesInStore,
+    clearSustainEvents,
     deleteSelectedNote,
     setInputPitch,
     setInputVelocity,
     setBpm,
     setTotalBars,
     setSnapDivision,
+    setSustainEnabled,
     setPlaying,
   } = useEditorStore();
   const [audioStatus, setAudioStatus] = useState("소리를 내려면 화면을 클릭하세요");
@@ -71,8 +77,14 @@ export function App() {
   };
 
   const previewNote = (pitch: number, velocity: number) => {
-    void synth.preview(pitch, velocity)
+    void synth.preview(pitch, velocity, 0.22, sustainEnabled)
       .then(() => setAudioStatus(`${midiNoteName(pitch)} 미리듣기`))
+      .catch(() => setAudioStatus("브라우저에서 오디오를 시작하지 못했습니다"));
+  };
+
+  const triggerDrum = (sound: DrumSound, label: string) => {
+    void drumSynth.trigger(sound, inputVelocity)
+      .then(() => setAudioStatus(`${label} 절차적 합성`))
       .catch(() => setAudioStatus("브라우저에서 오디오를 시작하지 못했습니다"));
   };
 
@@ -94,7 +106,7 @@ export function App() {
       return;
     }
 
-    void synth.play(notes, PPQ, bpm)
+    void synth.play(notes, PPQ, bpm, sustainEvents)
       .then((duration) => {
         setPlaying(true);
         setAudioStatus(`${notes.length}개 노트 재생 중`);
@@ -160,6 +172,7 @@ export function App() {
         <aside className="browser-panel">
           <h2>악기</h2>
           <button className="instrument-card active"><span>◉</span><strong>소프트 키</strong><small>부드러운 배음 음색</small></button>
+          <DrumPads onTrigger={triggerDrum} />
           <h2 className="section-title">패턴</h2>
           <div className="pattern-card"><strong>패턴 1</strong><span>{notes.length}개 노트</span></div>
           <p className="empty-hint">피아노 롤의 빈 칸을 클릭하면 16분음표 길이의 노트가 추가됩니다.</p>
@@ -223,6 +236,29 @@ export function App() {
             />
           </label>
           <button className="preview-button" disabled={hasMultipleSelection} onClick={() => previewNote(inputPitch, inputVelocity)}>▶ 음정 미리듣기</button>
+          <button
+            className={sustainEnabled ? "sustain-button active" : "sustain-button"}
+            aria-pressed={sustainEnabled}
+            aria-label={`건반 미리듣기의 모든 음정에 적용하는 서스테인 ${sustainEnabled ? "켜짐" : "꺼짐"}`}
+            disabled={isPlaying}
+            onClick={() => {
+              const enabled = !sustainEnabled;
+              setSustainEnabled(enabled);
+              setAudioStatus(enabled ? "전체 건반 서스테인 켜짐" : "전체 건반 서스테인 꺼짐");
+            }}
+          >
+            <span>전체 건반 서스테인</span>
+            <strong>{sustainEnabled ? "켜짐" : "꺼짐"}</strong>
+          </button>
+          <button
+            className="clear-sustain"
+            disabled={sustainEvents.length === 0}
+            onClick={() => {
+              if (window.confirm(`서스테인 이벤트 ${sustainEvents.length}개를 모두 지울까요?`)) clearSustainEvents();
+            }}
+          >
+            서스테인 이벤트 모두 지우기
+          </button>
           <label>
             Velocity
             <output>{inputVelocity}</output>
@@ -245,7 +281,7 @@ export function App() {
         </aside>
       </section>
 
-      <footer><span>내장 Web Audio 소프트 키</span><span>음역 {midiNoteName(MIN_PITCH)}–{midiNoteName(MAX_PITCH)}</span><span className="ready">● {audioStatus}</span></footer>
+      <footer><span>Web Audio 절차적 악기 엔진</span><span>음역 {midiNoteName(MIN_PITCH)}–{midiNoteName(MAX_PITCH)}</span><span className="ready">● {audioStatus}</span></footer>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import type { NoteEvent } from "@wdaw/daw-model";
+import type { ControlChangeEvent, NoteEvent } from "@wdaw/daw-model";
 import { create } from "zustand";
 
 export const PPQ = 960;
@@ -8,6 +8,7 @@ export const MIN_PITCH = 21;
 export const MAX_PITCH = 108;
 
 let noteSequence = 0;
+let controlSequence = 0;
 
 export type SelectionMode = "replace" | "add" | "toggle";
 export type SnapDivision = 4 | 8 | 16 | 32;
@@ -32,6 +33,7 @@ function mergeSelection(
 
 interface EditorState {
   readonly notes: readonly NoteEvent[];
+  readonly sustainEvents: readonly ControlChangeEvent[];
   readonly selectedNoteIds: readonly string[];
   readonly inputPitch: number;
   readonly inputVelocity: number;
@@ -39,6 +41,7 @@ interface EditorState {
   readonly bpm: number;
   readonly totalBars: number;
   readonly snapDivision: SnapDivision;
+  readonly sustainEnabled: boolean;
   addNote: (pitch: number, startTick: number, selectionMode: SelectionMode) => void;
   selectNotes: (noteIds: readonly string[], selectionMode: SelectionMode) => void;
   moveOrCopyNotes: (noteIds: readonly string[], deltaTick: number, deltaPitch: number, copy: boolean) => void;
@@ -47,11 +50,15 @@ interface EditorState {
   selectAllNotes: () => void;
   deleteSelectedNote: () => void;
   clearAllNotes: () => void;
+  toggleSustainAtTick: (startTick: number) => void;
+  removeSustainAtTick: (startTick: number) => void;
+  clearSustainEvents: () => void;
   setInputPitch: (pitch: number) => void;
   setInputVelocity: (velocity: number) => void;
   setBpm: (bpm: number) => void;
   setTotalBars: (totalBars: number) => void;
   setSnapDivision: (snapDivision: SnapDivision) => void;
+  setSustainEnabled: (sustainEnabled: boolean) => void;
   setPlaying: (isPlaying: boolean) => void;
 }
 
@@ -62,13 +69,15 @@ function clamp(value: number, min: number, max: number): number {
 
 export const useEditorStore = create<EditorState>((set) => ({
   notes: [],
+  sustainEvents: [],
   selectedNoteIds: [],
   inputPitch: 60,
   inputVelocity: 100,
   isPlaying: false,
   bpm: 120,
   totalBars: DEFAULT_BARS,
-  snapDivision: 16,
+  snapDivision: 8,
+  sustainEnabled: false,
 
   addNote: (pitch, startTick, selectionMode) => set((state) => {
     const note: NoteEvent = {
@@ -156,6 +165,30 @@ export const useEditorStore = create<EditorState>((set) => ({
 
   clearAllNotes: () => set({ notes: [], selectedNoteIds: [] }),
 
+  toggleSustainAtTick: (startTick) => set((state) => {
+    const existing = state.sustainEvents.find((event) => event.startTick === startTick);
+    if (existing) {
+      return { sustainEvents: state.sustainEvents.filter((event) => event.id !== existing.id) };
+    }
+
+    const previousState = [...state.sustainEvents]
+      .filter((event) => event.startTick < startTick)
+      .sort((left, right) => right.startTick - left.startTick)[0]?.value ?? 0;
+    const event: ControlChangeEvent = {
+      id: `cc64-${++controlSequence}`,
+      startTick,
+      controller: 64,
+      value: previousState >= 64 ? 0 : 127,
+    };
+    return { sustainEvents: [...state.sustainEvents, event].sort((left, right) => left.startTick - right.startTick) };
+  }),
+
+  removeSustainAtTick: (startTick) => set((state) => ({
+    sustainEvents: state.sustainEvents.filter((event) => event.startTick !== startTick),
+  })),
+
+  clearSustainEvents: () => set({ sustainEvents: [] }),
+
   setInputPitch: (pitch) => set((state) => {
     const inputPitch = clamp(pitch, MIN_PITCH, MAX_PITCH);
     const selectedNoteId = state.selectedNoteIds.length === 1 ? state.selectedNoteIds[0] : undefined;
@@ -179,9 +212,14 @@ export const useEditorStore = create<EditorState>((set) => ({
       (latest, note) => Math.max(latest, note.startTick + note.durationTick),
       0,
     );
-    const minimumBars = Math.max(1, Math.ceil(lastNoteTick / (PPQ * 4)));
+    const lastControlTick = state.sustainEvents.reduce(
+      (latest, event) => Math.max(latest, event.startTick + ticksForDivision(state.snapDivision)),
+      0,
+    );
+    const minimumBars = Math.max(1, Math.ceil(Math.max(lastNoteTick, lastControlTick) / (PPQ * 4)));
     return { totalBars: Math.max(minimumBars, clamp(totalBars, 1, MAX_BARS)) };
   }),
   setSnapDivision: (snapDivision) => set({ snapDivision }),
+  setSustainEnabled: (sustainEnabled) => set({ sustainEnabled }),
   setPlaying: (isPlaying) => set({ isPlaying }),
 }));

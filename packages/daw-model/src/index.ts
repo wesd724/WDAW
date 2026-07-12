@@ -32,6 +32,13 @@ export interface NoteEvent {
   readonly velocity: number;
 }
 
+export interface ControlChangeEvent {
+  readonly id: string;
+  readonly startTick: number;
+  readonly controller: number;
+  readonly value: number;
+}
+
 export interface NoteClip {
   readonly kind: "notes";
   readonly id: string;
@@ -39,6 +46,7 @@ export interface NoteClip {
   readonly startTick: number;
   readonly durationTick: number;
   readonly notes: readonly NoteEvent[];
+  readonly controlChanges: readonly ControlChangeEvent[];
 }
 
 export interface InstrumentTrack {

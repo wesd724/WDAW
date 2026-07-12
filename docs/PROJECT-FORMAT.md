@@ -27,6 +27,8 @@ ID는 안정적인 불투명 문자열입니다. 음악적 위치와 길이는 �
 
 초기 `NoteEvent`는 `id`, `startTick`, `durationTick`, MIDI 음정 번호인 `pitch`, 1–127 범위의 `velocity`를 가집니다. 화면에 표시하는 C4 같은 음이름과 실제 주파수는 MIDI 음정 번호에서 계산하며 프로젝트 문서에 중복 저장하지 않습니다.
 
+MIDI 자동화는 `ControlChangeEvent`로 저장합니다. 초기 필드는 `id`, `startTick`, `controller`, `value`이며 서스테인은 controller 64와 value 0 또는 127을 사용합니다. 이벤트는 개별 노트가 아니라 `NoteClip`의 시간축 데이터입니다.
+
 ## 로컬 저장 구성
 
 - IndexedDB: 프로젝트 목록, 버전이 있는 문서, 명령 기록 및 에셋 설명

@@ -26,6 +26,20 @@ Canvas 편집기 <---- 뷰포트 스냅샷 ---- 도메인/엔진 읽기 모델
 
 도메인 모델이 기준 데이터입니다. Canvas 표시 객체, React 컴포넌트 상태 및 Web Audio 노드는 필요할 때 다시 생성할 수 있는 투영 데이터입니다.
 
+## 오디오 엔진 모듈
+
+`packages/audio-engine/src/index.ts`는 공개 API를 모아 내보내기만 하는 진입 파일입니다. 실제 구현은 책임별로 분리합니다.
+
+```text
+audio-engine/src/
+  index.ts        공개 export
+  time.ts         tick, 초, BPM 및 트랜스포트 계약
+  soft-keys.ts    배음 합성 건반과 서스테인 감쇠
+  drum-synth.ts   절차적 드럼 공식과 Web Audio 그래프
+```
+
+웹 UI도 `App.tsx`가 화면을 조립하고 `PianoRollCanvas.tsx`, `SustainLane.tsx`, `DrumPads.tsx`, `editor-store.ts`가 각각 노트 Canvas 제스처, CC64 자동화 레인, 드럼 패드 및 편집 상태를 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+
 ## UI
 
 React는 애플리케이션 외형과 접근 가능한 컨트롤을 렌더링합니다. Canvas는 데이터가 밀집된 편집기를 렌더링합니다. Canvas 렌더러는 뷰포트와 캐시 계층을 유지할 수 있지만 프로젝트 데이터의 두 번째 기준 저장소가 되어서는 안 됩니다.

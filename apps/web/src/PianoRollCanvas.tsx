@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   drawPianoRoll,
   pianoRollCellAtPoint,
+  pianoRollKeyboardPitchAtPoint,
   pianoRollNoteAtPoint,
   pianoRollNoteRect,
   pianoRollNotesInRect,
@@ -16,6 +17,7 @@ import {
   type SelectionMode,
   useEditorStore,
 } from "./editor-store";
+import { SustainLane } from "./SustainLane";
 
 const KEYBOARD_WIDTH = 68;
 const RULER_HEIGHT = 28;
@@ -71,11 +73,15 @@ function normalizedRect(start: Point, end: Point): PianoRollRect {
 
 export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sustainScrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gestureRef = useRef<Gesture | undefined>(undefined);
+  const keyHighlightTimer = useRef<number | undefined>(undefined);
   const [selectionRect, setSelectionRect] = useState<PianoRollRect | undefined>(undefined);
+  const [activePitch, setActivePitch] = useState<number | undefined>(undefined);
   const {
     notes,
+    sustainEvents,
     selectedNoteIds,
     totalBars,
     snapDivision,
@@ -84,6 +90,8 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
     selectNotes,
     moveOrCopyNotes,
     resizeNote,
+    toggleSustainAtTick,
+    removeSustainAtTick,
     removeNoteAt,
     selectAllNotes,
     deleteSelectedNote,
@@ -98,13 +106,18 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
     maxPitch: MAX_PITCH,
     notes,
     selectedNoteIds,
-  }), [notes, selectedNoteIds, snapDivision, totalTicks]);
+    ...(activePitch !== undefined ? { activePitch } : {}),
+  }), [activePitch, notes, selectedNoteIds, snapDivision, totalTicks]);
 
   useEffect(() => {
     const scrollArea = scrollRef.current;
     if (!scrollArea) return;
     const c4Row = MAX_PITCH - 60;
     scrollArea.scrollTop = Math.max(0, RULER_HEIGHT + c4Row * ROW_HEIGHT - scrollArea.clientHeight / 2);
+  }, []);
+
+  useEffect(() => () => {
+    if (keyHighlightTimer.current !== undefined) window.clearTimeout(keyHighlightTimer.current);
   }, []);
 
   useEffect(() => {
@@ -142,7 +155,15 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
   };
 
   return (
-    <div ref={scrollRef} className="piano-roll-scroll" aria-label="스크롤 가능한 피아노 롤 편집 영역">
+    <div className="piano-editor-stack">
+      <div
+        ref={scrollRef}
+        className="piano-roll-scroll"
+        aria-label="스크롤 가능한 피아노 롤 편집 영역"
+        onScroll={(event) => {
+          if (sustainScrollRef.current) sustainScrollRef.current.scrollLeft = event.currentTarget.scrollLeft;
+        }}
+      >
       <canvas
         ref={canvasRef}
         className="piano-roll-canvas"
@@ -152,6 +173,17 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           const point = pointFromEvent(event);
+          const keyboardPitch = pianoRollKeyboardPitchAtPoint(point.x, point.y, CANVAS_HEIGHT, view);
+          if (keyboardPitch !== undefined) {
+            previewNote(keyboardPitch, inputVelocity);
+            setActivePitch(keyboardPitch);
+            if (keyHighlightTimer.current !== undefined) window.clearTimeout(keyHighlightTimer.current);
+            keyHighlightTimer.current = window.setTimeout(() => {
+              setActivePitch(undefined);
+              keyHighlightTimer.current = undefined;
+            }, 180);
+            return;
+          }
           const note = pianoRollNoteAtPoint(point.x, point.y, canvasWidth, CANVAS_HEIGHT, view);
           const selectionMode = selectionModeFromEvent(event);
           if (note) {
@@ -245,6 +277,17 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
             deleteSelectedNote();
           }
         }}
+      />
+      </div>
+      <SustainLane
+        canvasWidth={canvasWidth}
+        ppq={PPQ}
+        totalTicks={totalTicks}
+        subdivision={snapDivision / 4}
+        events={sustainEvents}
+        scrollRef={sustainScrollRef}
+        onToggle={toggleSustainAtTick}
+        onRemove={removeSustainAtTick}
       />
     </div>
   );

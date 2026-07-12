@@ -14,6 +14,7 @@ export interface PianoRollView {
   readonly maxPitch: number;
   readonly notes: readonly PianoRollNoteView[];
   readonly selectedNoteIds: readonly string[];
+  readonly activePitch?: number;
 }
 
 export interface PianoRollCell {
@@ -26,6 +27,19 @@ export interface PianoRollRect {
   readonly top: number;
   readonly right: number;
   readonly bottom: number;
+}
+
+export interface SustainEventView {
+  readonly id: string;
+  readonly startTick: number;
+  readonly enabled: boolean;
+}
+
+export interface SustainLaneView {
+  readonly ppq: number;
+  readonly totalTicks: number;
+  readonly subdivision: number;
+  readonly events: readonly SustainEventView[];
 }
 
 const KEYBOARD_WIDTH = 68;
@@ -54,6 +68,18 @@ export function pianoRollCellAtPoint(
   const stepTicks = view.ppq / view.subdivision;
   const startTick = Math.max(0, Math.min(view.totalTicks - stepTicks, Math.floor(rawTick / stepTicks) * stepTicks));
   return { pitch, startTick };
+}
+
+export function pianoRollKeyboardPitchAtPoint(
+  x: number,
+  y: number,
+  height: number,
+  view: PianoRollView,
+): number | undefined {
+  if (x < 0 || x >= KEYBOARD_WIDTH || y < RULER_HEIGHT || y >= height) return undefined;
+  const rowCount = view.maxPitch - view.minPitch + 1;
+  const rowHeight = (height - RULER_HEIGHT) / rowCount;
+  return view.maxPitch - Math.floor((y - RULER_HEIGHT) / rowHeight);
 }
 
 export function pianoRollNoteAtPoint(
@@ -108,6 +134,85 @@ export function pianoRollTickAtX(x: number, width: number, view: PianoRollView):
   return Math.max(0, Math.min(view.totalTicks, Math.round(rawTick / stepTicks) * stepTicks));
 }
 
+export function sustainLaneTickAtX(x: number, width: number, view: SustainLaneView): number {
+  const gridWidth = width - KEYBOARD_WIDTH;
+  const rawTick = ((x - KEYBOARD_WIDTH) / gridWidth) * view.totalTicks;
+  const stepTicks = view.ppq / view.subdivision;
+  return Math.max(0, Math.min(view.totalTicks - stepTicks, Math.floor(rawTick / stepTicks) * stepTicks));
+}
+
+export function drawSustainLane(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  view: SustainLaneView,
+): void {
+  const gridWidth = width - KEYBOARD_WIDTH;
+  const stepTicks = view.ppq / view.subdivision;
+  const stepCount = view.totalTicks / stepTicks;
+  const stepWidth = gridWidth / stepCount;
+  const sortedEvents = [...view.events].sort((left, right) => left.startTick - right.startTick);
+
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#11151d";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = "#202531";
+  context.fillRect(0, 0, KEYBOARD_WIDTH, height);
+  context.fillStyle = "#c5cad6";
+  context.font = "700 9px system-ui";
+  context.textBaseline = "middle";
+  context.fillText("CC64", 7, height / 2 - 7);
+  context.font = "8px system-ui";
+  context.fillStyle = "#7f8798";
+  context.fillText("서스테인", 7, height / 2 + 7);
+
+  let enabled = false;
+  let segmentStart = 0;
+  for (const event of sortedEvents) {
+    if (enabled) {
+      const x = KEYBOARD_WIDTH + (segmentStart / view.totalTicks) * gridWidth;
+      const endX = KEYBOARD_WIDTH + (event.startTick / view.totalTicks) * gridWidth;
+      context.fillStyle = "rgba(249, 226, 175, 0.2)";
+      context.fillRect(x, 0, endX - x, height);
+    }
+    enabled = event.enabled;
+    segmentStart = event.startTick;
+  }
+  if (enabled) {
+    const x = KEYBOARD_WIDTH + (segmentStart / view.totalTicks) * gridWidth;
+    context.fillStyle = "rgba(249, 226, 175, 0.2)";
+    context.fillRect(x, 0, width - x, height);
+  }
+
+  for (let step = 0; step <= stepCount; step += 1) {
+    const x = KEYBOARD_WIDTH + step * stepWidth;
+    const isBeat = step % view.subdivision === 0;
+    const isBar = step % (view.subdivision * 4) === 0;
+    context.strokeStyle = isBar ? "#4a5060" : isBeat ? "#343a48" : "#252a35";
+    context.beginPath();
+    context.moveTo(Math.round(x) + 0.5, 0);
+    context.lineTo(Math.round(x) + 0.5, height);
+    context.stroke();
+  }
+
+  for (const event of sortedEvents) {
+    const x = KEYBOARD_WIDTH + (event.startTick / view.totalTicks) * gridWidth;
+    context.strokeStyle = event.enabled ? "#f9e2af" : "#f38ba8";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(Math.round(x) + 0.5, 4);
+    context.lineTo(Math.round(x) + 0.5, height - 4);
+    context.stroke();
+    context.fillStyle = event.enabled ? "#f9e2af" : "#f38ba8";
+    context.font = "700 8px system-ui";
+    context.fillText(event.enabled ? "ON" : "OFF", x + 4, 11);
+  }
+
+  context.strokeStyle = "#4a5060";
+  context.lineWidth = 1;
+  context.strokeRect(0.5, 0.5, width - 1, height - 1);
+}
+
 export function drawPianoRoll(
   context: CanvasRenderingContext2D,
   width: number,
@@ -126,26 +231,36 @@ export function drawPianoRoll(
   context.fillRect(0, 0, width, height);
   context.font = "10px system-ui";
   context.textBaseline = "middle";
+  const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"] as const;
 
   for (let pitch = view.maxPitch; pitch >= view.minPitch; pitch -= 1) {
     const row = view.maxPitch - pitch;
     const y = RULER_HEIGHT + row * rowHeight;
-    const isBlack = [1, 3, 6, 8, 10].includes(((pitch % 12) + 12) % 12);
+    const pitchClass = ((pitch % 12) + 12) % 12;
+    const isBlack = [1, 3, 6, 8, 10].includes(pitchClass);
+    const isC = pitchClass === 0;
     context.fillStyle = isBlack ? "#11151d" : "#171b24";
     context.fillRect(KEYBOARD_WIDTH, y, gridWidth, rowHeight);
-    context.strokeStyle = "#242936";
+    context.strokeStyle = isC ? "#495161" : "#2e3440";
+    context.lineWidth = isC ? 1.4 : 1;
     context.beginPath();
     context.moveTo(0, Math.round(y) + 0.5);
     context.lineTo(width, Math.round(y) + 0.5);
     context.stroke();
 
-    context.fillStyle = isBlack ? "#292e39" : "#d8dbe4";
-    context.fillRect(0, y, isBlack ? KEYBOARD_WIDTH * 0.68 : KEYBOARD_WIDTH, rowHeight);
-    if (pitch % 12 === 0) {
-      context.fillStyle = isBlack ? "#d8dbe4" : "#20242d";
-      context.fillText(`C${Math.floor(pitch / 12) - 1}`, 7, y + rowHeight / 2);
-    }
+    const keyWidth = isBlack ? KEYBOARD_WIDTH * 0.7 : KEYBOARD_WIDTH;
+    context.fillStyle = pitch === view.activePitch ? "#89b4fa" : isBlack ? "#282d38" : "#d8dbe4";
+    context.fillRect(0, y, keyWidth, rowHeight);
+    context.strokeStyle = isBlack ? "#0a0c11" : "#6d7480";
+    context.lineWidth = 1;
+    context.strokeRect(0.5, y + 0.5, keyWidth - 1, Math.max(1, rowHeight - 1));
+
+    context.fillStyle = pitch === view.activePitch ? "#10141c" : isBlack ? "#eef0f6" : "#252933";
+    context.font = isC ? "700 11px system-ui" : "500 9px system-ui";
+    context.fillText(`${noteNames[pitchClass]}${Math.floor(pitch / 12) - 1}`, 6, y + rowHeight / 2);
   }
+
+  context.font = "10px system-ui";
 
   context.fillStyle = "#11151d";
   context.fillRect(0, 0, width, RULER_HEIGHT);
