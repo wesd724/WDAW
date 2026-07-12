@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/daw-model" },
+    { "path": "packages/audio-engine" },
+    { "path": "packages/project-storage" },
+    { "path": "packages/timeline-renderer" },
+    { "path": "apps/web" }
+  ]
+}
