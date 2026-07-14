@@ -33,6 +33,8 @@ ID는 안정적인 불투명 문자열입니다. 음악적 위치와 길이는 �
 
 초기 `NoteEvent`는 `id`, `startTick`, `durationTick`, MIDI 음정 번호인 `pitch`, 1–127 범위의 `velocity`를 가집니다. 화면에 표시하는 C4 같은 음이름과 실제 주파수는 MIDI 음정 번호에서 계산하며 프로젝트 문서에 중복 저장하지 않습니다.
 
+드럼 패턴도 `NoteEvent`를 사용합니다. `instrumentId`가 `instrument-procedural-drums`인 패턴에서는 `pitch`를 드럼 음색 번호로 해석하며 현재 대응은 킥 36, 스네어 38, 클랩 39, 닫힌 하이햇 42, 탐 45, 심벌 49입니다. 스텝 위치는 tick으로 저장하므로 편집기 표시 단위와 독립적이고, 별도 필드를 추가하지 않아 현재 스키마 버전은 v2를 유지합니다.
+
 MIDI 자동화는 `ControlChangeEvent`로 저장합니다. 초기 필드는 `id`, `startTick`, `controller`, `value`이며 서스테인은 controller 64와 value 0 또는 127을 사용합니다. 이벤트는 개별 노트가 아니라 `PatternDocument`의 시간축 데이터입니다.
 
 `PlaylistTrack`은 악기나 클립 형식을 소유하지 않습니다. `PatternClip`이 `trackId`와 `patternId`를 함께 참조하므로 서로 다른 악기의 패턴을 같은 트랙에 배치할 수 있습니다. 이후 `AudioClip`을 추가해도 이 원칙을 유지합니다.

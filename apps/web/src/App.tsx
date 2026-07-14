@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { WebAudioDrumSynth, WebAudioSynth, type DrumSound } from "@wdaw/audio-engine";
-import { isProjectDocument, midiNoteName, type ControlChangeEvent, type NoteEvent } from "@wdaw/daw-model";
+import {
+  WebAudioDrumSynth,
+  WebAudioSynth,
+  type DrumSound,
+} from "@wdaw/audio-engine";
+import { isProjectDocument, midiNoteName } from "@wdaw/daw-model";
 import { IndexedDbProjectRepository } from "@wdaw/project-storage";
-import { DrumPads } from "./DrumPads";
+import { DrumSequencer } from "./DrumSequencer";
 import { PatternBrowser } from "./PatternBrowser";
 import { PianoRollCanvas } from "./PianoRollCanvas";
 import { PlaylistEditor } from "./PlaylistEditor";
@@ -11,11 +15,13 @@ import {
   MAX_PITCH,
   MIN_PITCH,
   PPQ,
+  editorViewForPattern,
   editorStateToProject,
   ticksForDivision,
   type SnapDivision,
   useEditorStore,
 } from "./editor-store";
+import { patternPlaybackMaterial, playlistPlaybackMaterial } from "./playback-material";
 
 const synth = new WebAudioSynth();
 const drumSynth = new WebAudioDrumSynth();
@@ -30,37 +36,6 @@ function formatNoteLength(durationTick: number): string {
   const numerator = durationTick / divisor;
   const denominator = wholeNoteTicks / divisor;
   return numerator === 1 ? `1/${denominator}` : `${numerator}/${denominator}`;
-}
-
-function playlistPlaybackMaterial(): {
-  notes: readonly NoteEvent[];
-  controls: readonly ControlChangeEvent[];
-} {
-  const state = useEditorStore.getState();
-  const project = editorStateToProject(state);
-  const patterns = new Map(project.patterns.map((pattern) => [pattern.id, pattern]));
-  const mutedTracks = new Set(project.playlist.tracks.filter((track) => track.muted).map((track) => track.id));
-  const notes: NoteEvent[] = [];
-  const controls: ControlChangeEvent[] = [];
-  for (const clip of project.playlist.clips) {
-    if (mutedTracks.has(clip.trackId)) continue;
-    const pattern = patterns.get(clip.patternId);
-    if (!pattern || pattern.instrumentId !== "instrument-soft-keys") continue;
-    for (const note of pattern.notes) {
-      if (note.startTick >= clip.durationTick) continue;
-      notes.push({
-        ...note,
-        id: `${clip.id}:${note.id}`,
-        startTick: clip.startTick + note.startTick,
-        durationTick: Math.min(note.durationTick, clip.durationTick - note.startTick),
-      });
-    }
-    for (const control of pattern.controlChanges) {
-      if (control.startTick >= clip.durationTick) continue;
-      controls.push({ ...control, id: `${clip.id}:${control.id}`, startTick: clip.startTick + control.startTick });
-    }
-  }
-  return { notes, controls };
 }
 
 export function App() {
@@ -136,6 +111,7 @@ export function App() {
       if (saveTimer !== undefined) window.clearTimeout(saveTimer);
       if (playbackTimer.current !== undefined) window.clearTimeout(playbackTimer.current);
       synth.stop();
+      drumSynth.stop();
     };
   }, []);
 
@@ -158,6 +134,7 @@ export function App() {
       const project = await projectRepository.load(useEditorStore.getState().projectId);
       if (!isProjectDocument(project)) throw new Error("저장 프로젝트 없음");
       synth.stop();
+      drumSynth.stop();
       useEditorStore.getState().loadProject(project);
       setSaveStatus("저장됨");
     } catch {
@@ -179,6 +156,7 @@ export function App() {
 
   const stopPlayback = () => {
     synth.stop();
+    drumSynth.stop();
     setPlaying(false);
     if (playbackTimer.current !== undefined) window.clearTimeout(playbackTimer.current);
     playbackTimer.current = undefined;
@@ -188,16 +166,22 @@ export function App() {
   const togglePlayback = () => {
     if (isPlaying) return stopPlayback();
     const material = editorView === "playlist"
-      ? playlistPlaybackMaterial()
-      : { notes, controls: sustainEvents };
-    if (material.notes.length === 0) {
-      setAudioStatus(editorView === "playlist" ? "플레이리스트에 음이 든 패턴을 배치하세요." : "먼저 노트를 추가하세요.");
+      ? playlistPlaybackMaterial(editorStateToProject(useEditorStore.getState()))
+      : activePattern ? patternPlaybackMaterial({ ...activePattern, notes, controlChanges: sustainEvents })
+      : { notes: [], controls: [], drums: [] };
+    const eventCount = material.notes.length + material.drums.length;
+    if (eventCount === 0) {
+      setAudioStatus(editorView === "playlist" ? "플레이리스트에 연주가 든 패턴을 배치하세요." : "먼저 스텝이나 노트를 추가하세요.");
       return;
     }
-    void synth.play(material.notes, PPQ, bpm, material.controls)
-      .then((duration) => {
+    const playbackTasks: Promise<number>[] = [];
+    if (material.notes.length > 0) playbackTasks.push(synth.play(material.notes, PPQ, bpm, material.controls));
+    if (material.drums.length > 0) playbackTasks.push(drumSynth.play(material.drums, PPQ, bpm));
+    void Promise.all(playbackTasks)
+      .then((durations) => {
+        const duration = Math.max(...durations);
         setPlaying(true);
-        setAudioStatus(`${material.notes.length}개 노트 재생 중`);
+        setAudioStatus(`${eventCount}개 이벤트 재생 중`);
         playbackTimer.current = window.setTimeout(() => {
           setPlaying(false);
           setAudioStatus("재생 완료");
@@ -206,6 +190,9 @@ export function App() {
       })
       .catch(() => setAudioStatus("브라우저에서 오디오를 시작하지 못했습니다."));
   };
+
+  const patternEditorView = activePattern ? editorViewForPattern(activePattern) : "piano-roll";
+  const isDrumPattern = activePattern?.instrumentId === "instrument-procedural-drums";
 
   const updateBpmDraft = (value: string) => {
     setBpmDraft(value);
@@ -233,7 +220,9 @@ export function App() {
         <button aria-label="정지" onClick={stopPlayback}>■</button>
         <div className="view-switcher">
           <button className={editorView === "playlist" ? "active" : ""} onClick={() => setEditorView("playlist")}>플레이리스트</button>
-          <button className={editorView === "piano-roll" ? "active" : ""} onClick={() => setEditorView("piano-roll")}>피아노 롤</button>
+          <button className={editorView !== "playlist" ? "active" : ""} onClick={() => setEditorView(patternEditorView)}>
+            {isDrumPattern ? "드럼 시퀀서" : "피아노 롤"}
+          </button>
         </div>
         <label className="bpm-control">BPM<input className="bpm-input" type="number" min="30" max="300" value={bpmDraft} onChange={(event) => updateBpmDraft(event.currentTarget.value)} onBlur={() => setBpmDraft(String(bpm))} /></label>
         <div className="transport-spacer" />
@@ -244,12 +233,13 @@ export function App() {
         <aside className="browser-panel">
           <h2>악기</h2>
           <button className="instrument-card active"><span>♬</span><strong>소프트 키</strong><small>절차적으로 합성한 건반 음색</small></button>
-          <DrumPads onTrigger={triggerDrum} />
           <PatternBrowser />
           <p className="empty-hint">선택한 패턴을 플레이리스트의 어느 트랙에든 자유롭게 놓을 수 있습니다.</p>
         </aside>
 
-        {editorView === "playlist" ? <PlaylistEditor /> : (
+        {editorView === "playlist" ? <PlaylistEditor /> : editorView === "drum-sequencer" ? (
+          <DrumSequencer onPreview={triggerDrum} />
+        ) : (
           <section className="piano-workspace">
             <header className="editor-header">
               <div><strong>피아노 롤 · {activePattern?.name}</strong><span>1/{snapDivision} 스냅 · 상하좌우 스크롤</span></div>
@@ -264,16 +254,28 @@ export function App() {
         )}
 
         <aside className="inspector-panel">
-          <h2>노트 속성</h2>
-          <div className="selection-state"><span>{hasMultipleSelection ? `${selectedNotes.length}개 노트 선택` : selectedNote ? "선택한 노트" : "다음 노트"}</span><strong>{hasMultipleSelection ? "여러 음정" : midiNoteName(inputPitch)}</strong></div>
-          <label>MIDI 음정<input type="number" min={MIN_PITCH} max={MAX_PITCH} value={inputPitch} disabled={hasMultipleSelection} onChange={(event) => setInputPitch(event.currentTarget.valueAsNumber)} /></label>
-          <button className="preview-button" disabled={hasMultipleSelection} onClick={() => previewNote(inputPitch, inputVelocity)}>음정 미리듣기</button>
-          <button className={sustainEnabled ? "sustain-button active" : "sustain-button"} aria-pressed={sustainEnabled} disabled={isPlaying} onClick={() => setSustainEnabled(!sustainEnabled)}><span>전체 건반 서스테인</span><strong>{sustainEnabled ? "켜짐" : "꺼짐"}</strong></button>
-          <button className="clear-sustain" disabled={sustainEvents.length === 0} onClick={() => { if (window.confirm(`서스테인 이벤트 ${sustainEvents.length}개를 모두 지울까요?`)) clearSustainEvents(); }}>서스테인 이벤트 모두 지우기</button>
-          <label>Velocity<output>{inputVelocity}</output><input type="range" min="1" max="127" value={inputVelocity} onChange={(event) => setInputVelocity(event.currentTarget.valueAsNumber)} /></label>
-          <div className="note-meta"><span>길이</span><strong>{hasMultipleSelection ? "여러 길이" : formatNoteLength(selectedNote?.durationTick ?? ticksForDivision(snapDivision))}</strong></div>
-          <button className="delete-note" disabled={selectedNotes.length === 0} onClick={deleteSelectedNote}>선택 노트 삭제</button>
-          <button className="clear-notes" disabled={notes.length === 0} onClick={() => { if (window.confirm(`현재 패턴의 노트 ${notes.length}개를 모두 지울까요?`)) clearAllNotesInStore(); }}>현재 패턴 노트 모두 지우기</button>
+          {editorView === "drum-sequencer" ? (
+            <>
+              <h2>드럼 스텝 속성</h2>
+              <div className="selection-state"><span>현재 패턴</span><strong>{activePattern?.name}</strong></div>
+              <label>새 스텝 Velocity<output>{inputVelocity}</output><input type="range" min="1" max="127" value={inputVelocity} onChange={(event) => setInputVelocity(event.currentTarget.valueAsNumber)} /></label>
+              <div className="note-meta"><span>입력 단위</span><strong>1/16 · 마디당 16스텝</strong></div>
+              <p className="inspector-help">스텝을 누를 때 설정된 Velocity가 저장됩니다. 채널 이름을 누르면 해당 절차적 드럼 소리를 미리 들을 수 있습니다.</p>
+            </>
+          ) : (
+            <>
+              <h2>노트 속성</h2>
+              <div className="selection-state"><span>{hasMultipleSelection ? `${selectedNotes.length}개 노트 선택` : selectedNote ? "선택한 노트" : "다음 노트"}</span><strong>{hasMultipleSelection ? "여러 음정" : midiNoteName(inputPitch)}</strong></div>
+              <label>MIDI 음정<input type="number" min={MIN_PITCH} max={MAX_PITCH} value={inputPitch} disabled={hasMultipleSelection} onChange={(event) => setInputPitch(event.currentTarget.valueAsNumber)} /></label>
+              <button className="preview-button" disabled={hasMultipleSelection} onClick={() => previewNote(inputPitch, inputVelocity)}>음정 미리듣기</button>
+              <button className={sustainEnabled ? "sustain-button active" : "sustain-button"} aria-pressed={sustainEnabled} disabled={isPlaying} onClick={() => setSustainEnabled(!sustainEnabled)}><span>전체 건반 서스테인</span><strong>{sustainEnabled ? "켜짐" : "꺼짐"}</strong></button>
+              <button className="clear-sustain" disabled={sustainEvents.length === 0} onClick={() => { if (window.confirm(`서스테인 이벤트 ${sustainEvents.length}개를 모두 지울까요?`)) clearSustainEvents(); }}>서스테인 이벤트 모두 지우기</button>
+              <label>Velocity<output>{inputVelocity}</output><input type="range" min="1" max="127" value={inputVelocity} onChange={(event) => setInputVelocity(event.currentTarget.valueAsNumber)} /></label>
+              <div className="note-meta"><span>길이</span><strong>{hasMultipleSelection ? "여러 길이" : formatNoteLength(selectedNote?.durationTick ?? ticksForDivision(snapDivision))}</strong></div>
+              <button className="delete-note" disabled={selectedNotes.length === 0} onClick={deleteSelectedNote}>선택 노트 삭제</button>
+              <button className="clear-notes" disabled={notes.length === 0} onClick={() => { if (window.confirm(`현재 패턴의 노트 ${notes.length}개를 모두 지울까요?`)) clearAllNotesInStore(); }}>현재 패턴 노트 모두 지우기</button>
+            </>
+          )}
         </aside>
       </section>
 

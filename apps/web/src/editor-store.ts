@@ -2,6 +2,7 @@ import {
   PROJECT_SCHEMA_VERSION,
   createEmptyProject,
   type ControlChangeEvent,
+  type InstrumentKind,
   type NoteEvent,
   type PatternDocument,
   type PlaylistClip,
@@ -19,7 +20,7 @@ let entitySequence = 0;
 
 export type SelectionMode = "replace" | "add" | "toggle";
 export type SnapDivision = 4 | 8 | 16 | 32;
-export type EditorView = "playlist" | "piano-roll";
+export type EditorView = "playlist" | "piano-roll" | "drum-sequencer";
 
 export function ticksForDivision(division: SnapDivision): number {
   return (PPQ * 4) / division;
@@ -51,6 +52,10 @@ function mergeSelection(
 
 function patternBars(pattern: PatternDocument): number {
   return Math.max(1, Math.ceil(pattern.lengthTick / (PPQ * 4)));
+}
+
+export function editorViewForPattern(pattern: PatternDocument): EditorView {
+  return pattern.instrumentId === "instrument-procedural-drums" ? "drum-sequencer" : "piano-roll";
 }
 
 function synchronizeActivePattern(state: EditorState): readonly PatternDocument[] {
@@ -88,7 +93,7 @@ export interface EditorState {
   loadProject: (project: ProjectDocument) => void;
   setProjectName: (name: string) => void;
   setEditorView: (view: EditorView) => void;
-  createPattern: () => void;
+  createPattern: (kind: InstrumentKind) => void;
   selectPattern: (patternId: string) => void;
   renamePattern: (patternId: string, name: string) => void;
   deletePattern: (patternId: string) => void;
@@ -108,6 +113,8 @@ export interface EditorState {
   selectAllNotes: () => void;
   deleteSelectedNote: () => void;
   clearAllNotes: () => void;
+  setDrumStep: (pitch: number, startTick: number, enabled: boolean) => void;
+  clearDrumVoice: (pitch: number) => void;
   toggleSustainAtTick: (startTick: number) => void;
   removeSustainAtTick: (startTick: number) => void;
   clearSustainEvents: () => void;
@@ -180,17 +187,22 @@ export const useEditorStore = create<EditorState>((set) => ({
       bpm: project.tempoMap[0]?.beatsPerMinute ?? 120,
       totalBars: patternBars(activePattern),
       isPlaying: false,
+      editorView: state.editorView === "playlist" ? "playlist" : editorViewForPattern(activePattern),
     };
   }),
   setProjectName: (name) => set({ projectName: name }),
-  setEditorView: (editorView) => set({ editorView }),
-  createPattern: () => set((state) => {
+  setEditorView: (editorView) => set((state) => ({
+    editorView,
+    ...(editorView === "playlist" ? { patterns: synchronizeActivePattern(state) } : {}),
+  })),
+  createPattern: (kind) => set((state) => {
     const patterns = synchronizeActivePattern(state);
+    const isDrumPattern = kind === "procedural-drums";
     const pattern: PatternDocument = {
       id: newId("pattern"),
-      name: `패턴 ${patterns.length + 1}`,
+      name: isDrumPattern ? `드럼 패턴 ${patterns.length + 1}` : `건반 패턴 ${patterns.length + 1}`,
       color: ["#c6a0f6", "#89b4fa", "#8bd5ca", "#f9e2af", "#f38ba8"][patterns.length % 5]!,
-      instrumentId: "instrument-soft-keys",
+      instrumentId: isDrumPattern ? "instrument-procedural-drums" : "instrument-soft-keys",
       lengthTick: PPQ * 4,
       notes: [],
       controlChanges: [],
@@ -202,7 +214,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       sustainEvents: [],
       selectedNoteIds: [],
       totalBars: 1,
-      editorView: "piano-roll",
+      editorView: editorViewForPattern(pattern),
     };
   }),
   selectPattern: (patternId) => set((state) => {
@@ -217,6 +229,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       sustainEvents: pattern.controlChanges,
       selectedNoteIds: [],
       totalBars: patternBars(pattern),
+      ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(pattern) }),
     };
   }),
   renamePattern: (patternId, name) => set((state) => ({
@@ -237,6 +250,7 @@ export const useEditorStore = create<EditorState>((set) => ({
         sustainEvents: next.controlChanges,
         selectedNoteIds: [],
         totalBars: patternBars(next),
+        ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(next) }),
       } : {}),
     };
   }),
@@ -375,6 +389,33 @@ export const useEditorStore = create<EditorState>((set) => ({
     selectedNoteIds: [],
   })),
   clearAllNotes: () => set({ notes: [], selectedNoteIds: [] }),
+  setDrumStep: (pitch, startTick, enabled) => set((state) => {
+    const existing = state.notes.find((note) => note.pitch === pitch && note.startTick === startTick);
+    if (!enabled) {
+      return existing
+        ? {
+            notes: state.notes.filter((note) => note.id !== existing.id),
+            selectedNoteIds: state.selectedNoteIds.filter((id) => id !== existing.id),
+          }
+        : {};
+    }
+    if (existing) return {};
+    const note: NoteEvent = {
+      id: newId("drum-hit"),
+      startTick,
+      durationTick: ticksForDivision(16),
+      pitch,
+      velocity: state.inputVelocity,
+    };
+    return { notes: [...state.notes, note] };
+  }),
+  clearDrumVoice: (pitch) => set((state) => {
+    const removedIds = new Set(state.notes.filter((note) => note.pitch === pitch).map((note) => note.id));
+    return {
+      notes: state.notes.filter((note) => note.pitch !== pitch),
+      selectedNoteIds: state.selectedNoteIds.filter((id) => !removedIds.has(id)),
+    };
+  }),
   toggleSustainAtTick: (startTick) => set((state) => {
     const existing = state.sustainEvents.find((event) => event.startTick === startTick);
     if (existing) return { sustainEvents: state.sustainEvents.filter((event) => event.id !== existing.id) };

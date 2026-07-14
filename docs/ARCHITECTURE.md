@@ -38,7 +38,7 @@ audio-engine/src/
   drum-synth.ts   절차적 드럼 공식과 Web Audio 그래프
 ```
 
-웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을, `DrumPads.tsx`는 드럼 미리듣기를 담당합니다. `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을 담당합니다. `DrumSequencer.tsx`는 드럼 스텝 편집과 음색 미리듣기를 담당하고 `drum-voices.ts`는 MIDI 음정과 절차적 음색의 대응을 소유합니다. `playback-material.ts`는 건반과 드럼 패턴을 재생 이벤트로 펼치며 `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
 
 ## 자유 플레이리스트 모델
 
@@ -52,6 +52,8 @@ ProjectDocument
     tracks[] ─────── 자유 용도의 가로 레인
     clips[] ──────── trackId + patternId + 시작/길이
 ```
+
+건반과 드럼은 같은 `PatternDocument`를 사용합니다. `instrumentId`가 편집기와 재생 엔진을 결정하며, 드럼 패턴의 `NoteEvent.pitch`는 `drum-voices.ts`에서 킥·스네어 등의 절차적 음색으로 변환합니다. 이 방식으로 저장·클립 배치·이름 변경 같은 공통 기능을 중복하지 않습니다.
 
 ## UI
 

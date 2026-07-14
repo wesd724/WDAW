@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent } from "react";
-import { MAX_BARS, PPQ, ticksForDivision, useEditorStore } from "./editor-store";
+import { MAX_BARS, PPQ, editorViewForPattern, ticksForDivision, useEditorStore } from "./editor-store";
 
 const TRACK_HEADER_WIDTH = 170;
 const BAR_WIDTH = 160;
@@ -206,7 +206,7 @@ export function PlaylistEditor() {
                           onDoubleClick={() => {
                             if (clipDragRef.current?.moved) return;
                             selectPattern(pattern.id);
-                            setEditorView("piano-roll");
+                            setEditorView(editorViewForPattern(pattern));
                           }}
                         >
                           <strong>{pattern.name}</strong>

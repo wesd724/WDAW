@@ -1,4 +1,4 @@
-import { useEditorStore } from "./editor-store";
+import { editorViewForPattern, useEditorStore } from "./editor-store";
 
 export function PatternBrowser() {
   const {
@@ -11,12 +11,23 @@ export function PatternBrowser() {
     deletePattern,
     setEditorView,
   } = useEditorStore();
+  const activePattern = patterns.find((pattern) => pattern.id === activePatternId);
+
+  const editPattern = (patternId: string) => {
+    const pattern = patterns.find((candidate) => candidate.id === patternId);
+    if (!pattern) return;
+    selectPattern(pattern.id);
+    setEditorView(editorViewForPattern(pattern));
+  };
 
   return (
     <section className="pattern-browser" aria-label="패턴 목록">
       <div className="panel-heading">
         <h2>패턴</h2>
-        <button onClick={createPattern} title="새 패턴 만들기">＋</button>
+        <div className="pattern-create-actions">
+          <button onClick={() => createPattern("soft-keys")} title="새 건반 패턴 만들기">＋ 건반</button>
+          <button onClick={() => createPattern("procedural-drums")} title="새 드럼 패턴 만들기">＋ 드럼</button>
+        </div>
       </div>
       <div className="pattern-list">
         {patterns.map((pattern) => {
@@ -28,10 +39,13 @@ export function PatternBrowser() {
               className={active ? "pattern-card active" : "pattern-card"}
               style={{ borderLeftColor: pattern.color }}
               onClick={() => selectPattern(pattern.id)}
-              onDoubleClick={() => setEditorView("piano-roll")}
+              onDoubleClick={() => editPattern(pattern.id)}
             >
-              <strong>{pattern.name}</strong>
-              <span>{noteCount}개 노트</span>
+              <span className="pattern-card-copy">
+                <strong>{pattern.name}</strong>
+                <small>{pattern.instrumentId === "instrument-procedural-drums" ? "드럼" : "건반"}</small>
+              </span>
+              <span>{noteCount}{pattern.instrumentId === "instrument-procedural-drums" ? "개 히트" : "개 노트"}</span>
             </button>
           );
         })}
@@ -44,7 +58,9 @@ export function PatternBrowser() {
         />
       </label>
       <div className="pattern-actions">
-        <button onClick={() => setEditorView("piano-roll")}>피아노 롤 편집</button>
+        <button onClick={() => activePattern && editPattern(activePattern.id)}>
+          {activePattern?.instrumentId === "instrument-procedural-drums" ? "드럼 시퀀서 편집" : "피아노 롤 편집"}
+        </button>
         <button
           disabled={patterns.length <= 1}
           onClick={() => {

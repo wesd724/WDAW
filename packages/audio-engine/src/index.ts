@@ -8,4 +8,4 @@ export {
   type TransportStatus,
 } from "./time";
 export { WebAudioSynth } from "./soft-keys";
-export { WebAudioDrumSynth, type DrumSound } from "./drum-synth";
+export { WebAudioDrumSynth, type DrumSound, type PlayableDrumHit } from "./drum-synth";

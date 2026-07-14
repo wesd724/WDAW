@@ -1,14 +1,57 @@
+import { ticksToSeconds } from "./time";
+
 export type DrumSound = "kick" | "snare" | "closed-hat" | "tom" | "clap" | "cymbal";
+
+export interface PlayableDrumHit {
+  readonly startTick: number;
+  readonly sound: DrumSound;
+  readonly velocity: number;
+}
 
 export class WebAudioDrumSynth {
   #context: AudioContext | undefined;
   #output: GainNode | undefined;
+  readonly #sources = new Set<AudioScheduledSourceNode>();
 
   async trigger(sound: DrumSound, velocity = 110): Promise<void> {
     const context = await this.#readyContext();
     const startTime = context.currentTime;
     const strength = Math.max(0.05, Math.min(1, velocity / 127));
+    this.#triggerAt(context, sound, startTime, strength);
+  }
 
+  async play(
+    hits: readonly PlayableDrumHit[],
+    ppq: number,
+    beatsPerMinute: number,
+  ): Promise<number> {
+    const context = await this.#readyContext();
+    this.stop();
+    const sequenceStart = context.currentTime + 0.04;
+    let sequenceDuration = 0;
+
+    for (const hit of hits) {
+      const start = ticksToSeconds(hit.startTick, ppq, beatsPerMinute);
+      const strength = Math.max(0.05, Math.min(1, hit.velocity / 127));
+      this.#triggerAt(context, hit.sound, sequenceStart + start, strength);
+      sequenceDuration = Math.max(sequenceDuration, start + this.#tailSeconds(hit.sound));
+    }
+
+    return sequenceDuration;
+  }
+
+  stop(): void {
+    for (const source of this.#sources) {
+      try {
+        source.stop();
+      } catch {
+        // 이미 종료된 소스는 무시합니다.
+      }
+    }
+    this.#sources.clear();
+  }
+
+  #triggerAt(context: AudioContext, sound: DrumSound, startTime: number, strength: number): void {
     switch (sound) {
       case "kick": this.#kick(context, startTime, strength); break;
       case "snare": this.#snare(context, startTime, strength); break;
@@ -16,6 +59,17 @@ export class WebAudioDrumSynth {
       case "tom": this.#tom(context, startTime, strength); break;
       case "clap": this.#clap(context, startTime, strength); break;
       case "cymbal": this.#cymbal(context, startTime, strength); break;
+    }
+  }
+
+  #tailSeconds(sound: DrumSound): number {
+    switch (sound) {
+      case "kick": return 0.5;
+      case "snare": return 0.28;
+      case "closed-hat": return 0.1;
+      case "tom": return 0.44;
+      case "clap": return 0.38;
+      case "cymbal": return 1.4;
     }
   }
 
@@ -51,6 +105,7 @@ export class WebAudioDrumSynth {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.48);
     oscillator.connect(gain);
     gain.connect(this.#destination(context));
+    this.#track(oscillator);
     oscillator.start(startTime);
     oscillator.stop(startTime + 0.5);
     oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
@@ -80,6 +135,8 @@ export class WebAudioDrumSynth {
     body.connect(bodyGain);
     bodyGain.connect(this.#destination(context));
 
+    this.#track(noise);
+    this.#track(body);
     noise.start(startTime);
     body.start(startTime);
     body.stop(startTime + 0.2);
@@ -104,6 +161,7 @@ export class WebAudioDrumSynth {
     highpass.connect(bandpass);
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
+    this.#track(noise);
     noise.start(startTime);
     noise.onended = () => { noise.disconnect(); highpass.disconnect(); bandpass.disconnect(); gain.disconnect(); };
   }
@@ -118,6 +176,7 @@ export class WebAudioDrumSynth {
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.42);
     oscillator.connect(gain);
     gain.connect(this.#destination(context));
+    this.#track(oscillator);
     oscillator.start(startTime);
     oscillator.stop(startTime + 0.44);
     oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
@@ -141,6 +200,7 @@ export class WebAudioDrumSynth {
     noise.connect(bandpass);
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
+    this.#track(noise);
     noise.start(startTime);
     noise.onended = () => { noise.disconnect(); bandpass.disconnect(); gain.disconnect(); };
   }
@@ -161,6 +221,7 @@ export class WebAudioDrumSynth {
       oscillator.frequency.value = frequency;
       oscillator.detune.value = index * 7 - 16;
       oscillator.connect(highpass);
+      this.#track(oscillator);
       oscillator.start(startTime);
       oscillator.stop(startTime + 1.4);
       return oscillator;
@@ -187,5 +248,10 @@ export class WebAudioDrumSynth {
 
   #destination(context: AudioContext): AudioNode {
     return this.#output ?? context.destination;
+  }
+
+  #track(source: AudioScheduledSourceNode): void {
+    this.#sources.add(source);
+    source.addEventListener("ended", () => this.#sources.delete(source), { once: true });
   }
 }
