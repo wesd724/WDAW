@@ -9,8 +9,14 @@ interface PatternSoundControlsProps {
 }
 
 export function PatternSoundControls({ pattern, showEnvelope = false }: PatternSoundControlsProps) {
-  const { setSynthEnvelope, setSynthesisEngine, setPatternReverbSend } = useEditorStore();
+  const {
+    setSynthEnvelope,
+    setSynthesisEngine,
+    setPatternOutputGain,
+    setPatternReverbSend,
+  } = useEditorStore();
   const envelope = synthEnvelopeForPattern(pattern);
+  const outputGain = pattern.outputGain ?? 1;
   const reverbSend = pattern.reverbSend ?? (showEnvelope ? 0.12 : 0.08);
   const instrument = instrumentForId(pattern.instrumentId);
   const presetId = instrument.presetId ?? "soft-piano";
@@ -18,6 +24,9 @@ export function PatternSoundControls({ pattern, showEnvelope = false }: PatternS
 
   return (
     <section className="effect-section pattern-sound-controls">
+      <h3>패턴 출력</h3>
+      <label>패턴 볼륨<output>{Math.round(outputGain * 100)}%</output><input type="range" min="0" max="100" value={Math.round(outputGain * 100)} onChange={(event) => setPatternOutputGain(event.currentTarget.valueAsNumber / 100)} /></label>
+      <p className="effect-hint">노트 Velocity와 채널별 밸런스를 유지한 채 이 패턴의 원음과 잔향 출력을 함께 조절합니다.</p>
       {showEnvelope && (
         <>
           <h3>합성 엔진</h3>

@@ -67,6 +67,7 @@ export class WebAudioMasterBus {
   #settings: MasterBusSettings = DEFAULT_MASTER_BUS_SETTINGS;
   #impulseDecaySeconds = 0;
   readonly #channels = new Map<string, ChannelNodes>();
+  readonly #channelGains = new Map<string, number>();
   readonly #channelSends = new Map<string, number>();
 
   setSettings(settings: MasterBusSettings): void {
@@ -83,6 +84,26 @@ export class WebAudioMasterBus {
     }
   }
 
+  setChannelGain(channelId: string, amount: number): void {
+    const safeAmount = clamp(amount, 0, 1);
+    this.#channelGains.set(channelId, safeAmount);
+    const channel = this.#channels.get(channelId);
+    if (channel && this.#context) {
+      channel.input.gain.setTargetAtTime(safeAmount, this.#context.currentTime, 0.012);
+    }
+  }
+
+  /** 모든 내장 악기가 공유할 절대 재생 시작 시각을 공용 오디오 시계에서 만듭니다. */
+  async preparePlaybackStart(lookAheadSeconds = 0.06): Promise<number> {
+    const context = await this.#readyContext();
+    return context.currentTime + clamp(lookAheadSeconds, 0.01, 0.5);
+  }
+
+  /** UI 재생 커서가 오디오 예약과 같은 시계를 읽되 AudioContext 자체는 노출하지 않습니다. */
+  playbackContextTime(): number | undefined {
+    return this.#context?.currentTime;
+  }
+
   async readyChannel(channelId: string): Promise<MasterBusChannel> {
     const context = await this.#readyContext();
     let channel = this.#channels.get(channelId);
@@ -92,6 +113,7 @@ export class WebAudioMasterBus {
       input.connect(this.#dryInput ?? context.destination);
       input.connect(send);
       send.connect(this.#reverbInput ?? context.destination);
+      input.gain.value = this.#channelGains.get(channelId) ?? 1;
       send.gain.value = this.#channelSends.get(channelId) ?? 0;
       channel = { input, send };
       this.#channels.set(channelId, channel);

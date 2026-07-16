@@ -7,10 +7,12 @@ import {
   drumVoicePitchesForPattern,
 } from "./drum-voices";
 import { MAX_BARS, PPQ, useEditorStore } from "./editor-store";
+import { PlaybackPlayhead } from "./PlaybackPlayhead";
+import { useTimelineRulerWheelZoom, useTimelineZoom } from "./timeline-zoom";
 
 const STEPS_PER_BAR = 16;
 const STEP_TICK = PPQ / 4;
-const STEP_WIDTH = 32;
+const BASE_STEP_WIDTH = 32;
 
 interface PaintState {
   readonly enabled: boolean;
@@ -27,6 +29,7 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
   const {
     patterns,
     activePatternId,
+    draftPatternId,
     notes,
     totalBars,
     inputVelocity,
@@ -43,7 +46,13 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [voiceQuery, setVoiceQuery] = useState("");
   const paintState = useRef<PaintState | undefined>(undefined);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rulerRef = useRef<HTMLDivElement>(null);
+  const { zoom, zoomPercent, zoomAtPointer } = useTimelineZoom("drum-sequencer");
   const totalSteps = totalBars * STEPS_PER_BAR;
+  const stepWidth = BASE_STEP_WIDTH * zoom;
+  const timelineWidth = totalSteps * stepWidth;
+  useTimelineRulerWheelZoom({ rulerRef, scrollRef, timelineWidth, zoomAtPointer });
   const activePattern = patterns.find((pattern) => pattern.id === activePatternId);
   const activeVoicePitches = activePattern ? drumVoicePitchesForPattern(activePattern) : [];
   const activeVoices = activeVoicePitches.flatMap((pitch) => {
@@ -127,7 +136,10 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
       <header className="editor-header">
         <div>
           <strong>드럼 스텝 시퀀서</strong>
-          <span>클릭 또는 드래그: 스텝 켜기/끄기 · 한 마디 16스텝</span>
+          <span>
+            클릭 또는 드래그: 스텝 켜기/끄기 · 한 마디 16스텝 · 마디 눈금 휠: 확대/축소
+            {activePatternId === draftPatternId ? " · 첫 히트를 입력하면 패턴 저장" : ""}
+          </span>
         </div>
         <div className="editor-controls">
           <label>
@@ -211,17 +223,40 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
           </div>
         </section>
       )}
-      <div className="drum-sequencer-scroll">
-        <div className="drum-sequencer-grid" style={{ minWidth: 224 + totalSteps * STEP_WIDTH }}>
+      <div ref={scrollRef} className="drum-sequencer-scroll">
+        <div
+          className="drum-sequencer-grid"
+          style={{
+            minWidth: 224 + timelineWidth,
+            "--drum-step-width": `${stepWidth}px`,
+          } as CSSProperties}
+        >
+          <PlaybackPlayhead
+            scope="pattern"
+            patternId={activePatternId}
+            totalTicks={totalBars * PPQ * 4}
+            startX={190}
+            timelineWidth={timelineWidth}
+          />
           <div className="drum-ruler-row">
-            <div className="drum-ruler-label">채널</div>
-            <div className="drum-ruler-steps" style={{ gridTemplateColumns: `repeat(${totalSteps}, ${STEP_WIDTH}px)` }}>
+            <div className="drum-ruler-label"><span>채널</span><small>{zoomPercent}%</small></div>
+            <div
+              ref={rulerRef}
+              className="drum-ruler-steps timeline-zoom-ruler"
+              style={{ gridTemplateColumns: `repeat(${totalSteps}, ${stepWidth}px)` }}
+              aria-label={`드럼 마디 눈금, 가로 확대율 ${zoomPercent}%`}
+              title="마디 눈금 위에서 휠을 돌려 가로 확대/축소"
+            >
               {Array.from({ length: totalSteps }, (_, stepIndex) => (
                 <span
                   className={stepIndex % STEPS_PER_BAR === 0 ? "measure-start" : stepIndex % 4 === 0 ? "beat-start" : ""}
                   key={stepIndex}
                 >
-                  {stepIndex % 4 === 0 ? Math.floor(stepIndex / STEPS_PER_BAR) + 1 + "." + (stepIndex % STEPS_PER_BAR / 4 + 1) : ""}
+                  {stepIndex % STEPS_PER_BAR === 0
+                    ? Math.floor(stepIndex / STEPS_PER_BAR) + 1
+                    : stepWidth >= 8 && stepIndex % 4 === 0
+                      ? Math.floor(stepIndex / STEPS_PER_BAR) + 1 + "." + (stepIndex % STEPS_PER_BAR / 4 + 1)
+                      : ""}
                 </span>
               ))}
             </div>
@@ -252,7 +287,7 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
                   <output>{Math.round((activePattern?.drumVoiceGains?.[String(voice.pitch)] ?? 1) * 100)}</output>
                 </label>
               </div>
-              <div className="drum-step-row" style={{ gridTemplateColumns: `repeat(${totalSteps}, ${STEP_WIDTH}px)` }}>
+              <div className="drum-step-row" style={{ gridTemplateColumns: `repeat(${totalSteps}, ${stepWidth}px)` }}>
                 {Array.from({ length: totalSteps }, (_, stepIndex) => {
                   const active = hasHit(voice.pitch, stepIndex * STEP_TICK);
                   const boundaryClass = stepIndex % STEPS_PER_BAR === 0

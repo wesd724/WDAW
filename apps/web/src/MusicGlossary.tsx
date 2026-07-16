@@ -47,6 +47,13 @@ const GLOSSARY_SECTIONS: readonly GlossarySection[] = [
         details: "킥, 스네어, 하이햇처럼 채널별로 저장하며 개별 스텝 Velocity와 별개입니다. 전체 킥을 줄일 때는 채널 볼륨을, 특정 킥 하나만 약하게 만들 때는 그 스텝의 Velocity를 사용합니다.",
       },
       {
+        term: "패턴 볼륨",
+        alias: "Pattern Volume",
+        summary: "현재 패턴의 모든 선율 노트 또는 드럼 히트를 한 번에 조절하는 최종 레벨입니다.",
+        details: "노트 Velocity, 음정 게인과 드럼 채널별 볼륨은 바꾸지 않고 패턴 출력 채널에 적용합니다. 원음과 Reverb Send로 들어가는 신호가 함께 낮아지므로 패턴의 내부 강약과 잔향 비율이 유지됩니다.",
+        example: "드럼 패턴 볼륨을 60%로 낮추면 킥·스네어·하이햇의 채널별 비율은 그대로 유지된 채 패턴 전체가 작아집니다.",
+      },
+      {
         term: "폴리포니",
         alias: "Polyphony",
         summary: "동시에 발음하는 노트 또는 보이스의 수입니다.",
@@ -220,7 +227,7 @@ const GLOSSARY_SECTIONS: readonly GlossarySection[] = [
       {
         term: "패턴",
         summary: "노트·드럼 히트와 악기 설정을 담은 재사용 가능한 연주 조각입니다.",
-        details: "합성 렌더러, ADSR, Reverb Send, 음정/드럼 채널 게인과 CC64도 패턴에 속합니다. 같은 패턴을 여러 클립으로 배치하면 연주 내용과 음색 설정을 공유합니다.",
+        details: "합성 렌더러, ADSR, 패턴 볼륨, Reverb Send, 음정/드럼 채널 게인과 CC64도 패턴에 속합니다. 같은 패턴을 여러 클립으로 배치하면 연주 내용과 음색 설정을 공유합니다.",
       },
       {
         term: "패턴 클립",
@@ -273,6 +280,7 @@ export function MusicGlossaryDialog({ onClose }: MusicGlossaryDialogProps) {
             <strong>핵심 구분</strong>
             <p><b>Velocity</b>는 노트 하나의 연주 세기와 음색을 결정합니다.</p>
             <p><b>음정 게인</b>은 계산된 소리의 크기만 같은 음정 전체에 적용합니다.</p>
+            <p><b>패턴 볼륨</b>은 내부 강약과 채널 비율을 유지한 채 패턴 전체 출력을 조절합니다.</p>
             <p><b>ADSR Sustain</b>은 유지 레벨이고 <b>CC64</b>는 페달의 시간축 상태입니다.</p>
             <p><b>Send</b>는 패턴별 입력량, <b>Return</b>은 공용 잔향의 전체 출력량입니다.</p>
           </aside>

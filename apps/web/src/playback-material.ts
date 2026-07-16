@@ -14,6 +14,7 @@ export interface PitchedPlaybackMaterial {
   readonly instrumentId: string;
   readonly synthesisEngine: SynthesisEngine;
   readonly envelope: SynthEnvelopeSettings | undefined;
+  readonly outputGain: number;
   readonly reverbSend: number;
   readonly notes: readonly PlayableNote[];
   readonly controls: readonly ControlChangeEvent[];
@@ -21,6 +22,7 @@ export interface PitchedPlaybackMaterial {
 
 export interface DrumPlaybackMaterial {
   readonly playbackId: string;
+  readonly outputGain: number;
   readonly reverbSend: number;
   readonly hits: readonly PlayableDrumHit[];
 }
@@ -72,7 +74,12 @@ export function patternPlaybackMaterial(pattern: PatternDocument): PlaybackMater
   if (pattern.instrumentId === "instrument-procedural-drums") {
     return {
       pitched: [],
-      drums: [{ playbackId: pattern.id, reverbSend: pattern.reverbSend ?? 0.08, hits: drumHitsForPattern(pattern) }],
+      drums: [{
+        playbackId: pattern.id,
+        outputGain: pattern.outputGain ?? 1,
+        reverbSend: pattern.reverbSend ?? 0.08,
+        hits: drumHitsForPattern(pattern),
+      }],
     };
   }
   const notes = pattern.notes.flatMap((note) => {
@@ -85,6 +92,7 @@ export function patternPlaybackMaterial(pattern: PatternDocument): PlaybackMater
       instrumentId: pattern.instrumentId,
       synthesisEngine: pattern.synthesisEngine ?? "reference",
       envelope: pattern.synthEnvelope,
+      outputGain: pattern.outputGain ?? 1,
       reverbSend: pattern.reverbSend ?? 0.12,
       notes,
       controls: pattern.controlChanges,
@@ -100,11 +108,16 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
     instrumentId: string;
     synthesisEngine: SynthesisEngine;
     envelope: SynthEnvelopeSettings | undefined;
+    outputGain: number;
     reverbSend: number;
     notes: PlayableNote[];
     controls: ControlChangeEvent[];
   }>();
-  const drumsByPattern = new Map<string, { reverbSend: number; hits: PlayableDrumHit[] }>();
+  const drumsByPattern = new Map<string, {
+    outputGain: number;
+    reverbSend: number;
+    hits: PlayableDrumHit[];
+  }>();
 
   for (const clip of project.playlist.clips) {
     if (mutedTracks.has(clip.trackId)) continue;
@@ -112,6 +125,7 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
     if (!pattern) continue;
     if (pattern.instrumentId === "instrument-procedural-drums") {
       const part = drumsByPattern.get(pattern.id) ?? {
+        outputGain: pattern.outputGain ?? 1,
         reverbSend: pattern.reverbSend ?? 0.08,
         hits: [],
       };
@@ -123,6 +137,7 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
       instrumentId: string;
       synthesisEngine: SynthesisEngine;
       envelope: SynthEnvelopeSettings | undefined;
+      outputGain: number;
       reverbSend: number;
       notes: PlayableNote[];
       controls: ControlChangeEvent[];
@@ -130,6 +145,7 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
       instrumentId: pattern.instrumentId,
       synthesisEngine: pattern.synthesisEngine ?? "reference",
       envelope: pattern.synthEnvelope,
+      outputGain: pattern.outputGain ?? 1,
       reverbSend: pattern.reverbSend ?? 0.12,
       notes: [],
       controls: [],

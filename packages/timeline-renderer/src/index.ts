@@ -15,6 +15,13 @@ export interface PianoRollView {
   readonly notes: readonly PianoRollNoteView[];
   readonly selectedNoteIds: readonly string[];
   readonly activePitch?: number;
+  readonly dragPreview?: PianoRollDragPreview;
+}
+
+export interface PianoRollDragPreview {
+  readonly sourceNoteIds: readonly string[];
+  readonly notes: readonly PianoRollNoteView[];
+  readonly copying: boolean;
 }
 
 export interface PianoRollCell {
@@ -273,26 +280,41 @@ export function drawPianoRoll(
     context.moveTo(Math.round(x) + 0.5, isBeat ? 0 : RULER_HEIGHT);
     context.lineTo(Math.round(x) + 0.5, height);
     context.stroke();
-    if (isBeat && step < stepCount) {
+    if (isBeat && step < stepCount && (isBar || stepWidth >= 28)) {
       const beat = step / view.subdivision;
       context.fillStyle = "#7f879a";
-      context.fillText(`${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}`, x + 5, RULER_HEIGHT / 2);
+      context.fillText(
+        stepWidth >= 28
+          ? `${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}`
+          : `${Math.floor(beat / 4) + 1}`,
+        x + Math.min(5, Math.max(1, stepWidth * 0.15)),
+        RULER_HEIGHT / 2,
+      );
     }
   }
 
-  for (const note of view.notes) {
+  const drawNote = (
+    note: PianoRollNoteView,
+    selected: boolean,
+    opacity = 1,
+    preview = false,
+  ) => {
     const rect = pianoRollNoteRect(note, width, height, view);
     const x = rect.left;
     const y = rect.top;
     const noteWidth = rect.right - rect.left;
     const noteHeight = rect.bottom - rect.top;
-    const selected = view.selectedNoteIds.includes(note.id);
+    context.save();
+    context.globalAlpha = opacity;
+    if (preview) {
+      context.shadowColor = "rgba(249, 226, 175, 0.42)";
+      context.shadowBlur = 5;
+    }
     context.fillStyle = selected ? "#f9e2af" : "#8bd5ca";
     context.fillRect(x, y, noteWidth, noteHeight);
     const pitchClass = ((note.pitch % 12) + 12) % 12;
     const pitchClassName = noteNames[pitchClass]!;
     const fullPitchName = `${pitchClassName}${Math.floor(note.pitch / 12) - 1}`;
-    context.save();
     context.beginPath();
     context.rect(x + 1, y + 1, Math.max(0, noteWidth - 2), Math.max(0, noteHeight - 4));
     context.clip();
@@ -308,13 +330,48 @@ export function drawPianoRoll(
       context.fillText(pitchClassName, x + 3, y + (noteHeight - 2) / 2);
     }
     context.restore();
+    context.save();
+    context.globalAlpha = opacity;
     context.fillStyle = selected ? "#8b6f35" : "#3a706b";
     context.fillRect(x, y + noteHeight - 2, noteWidth * (note.velocity / 127), 2);
     if (selected) {
       context.strokeStyle = "#fff3cf";
+      if (preview) context.setLineDash([4, 2]);
       context.strokeRect(x + 0.5, y + 0.5, noteWidth - 1, noteHeight - 1);
       context.fillStyle = "#8b6f35";
       context.fillRect(x + noteWidth - 3, y + 2, 2, Math.max(2, noteHeight - 4));
+    }
+    context.restore();
+  };
+
+  const dragSourceIds = new Set(view.dragPreview?.sourceNoteIds ?? []);
+  for (const note of view.notes) {
+    const isDragSource = dragSourceIds.has(note.id);
+    if (isDragSource && view.dragPreview && !view.dragPreview.copying) continue;
+    drawNote(
+      note,
+      view.selectedNoteIds.includes(note.id),
+      isDragSource && view.dragPreview?.copying ? 0.38 : 1,
+    );
+  }
+
+  if (view.dragPreview) {
+    for (const note of view.dragPreview.notes) drawNote(note, true, 0.9, true);
+    if (view.dragPreview.copying && view.dragPreview.notes.length > 0) {
+      const previewRects = view.dragPreview.notes.map((note) => pianoRollNoteRect(note, width, height, view));
+      const left = Math.min(...previewRects.map((rect) => rect.left));
+      const top = Math.min(...previewRects.map((rect) => rect.top));
+      const badgeY = Math.max(RULER_HEIGHT + 2, top - 15);
+      context.save();
+      context.fillStyle = "rgba(17, 21, 27, 0.9)";
+      context.fillRect(left, badgeY, 28, 13);
+      context.strokeStyle = "rgba(249, 226, 175, 0.9)";
+      context.strokeRect(left + 0.5, badgeY + 0.5, 27, 12);
+      context.fillStyle = "#f9e2af";
+      context.font = "700 8px system-ui";
+      context.textBaseline = "middle";
+      context.fillText("복사", left + 6, badgeY + 7);
+      context.restore();
     }
   }
 
@@ -322,5 +379,59 @@ export function drawPianoRoll(
   context.beginPath();
   context.moveTo(KEYBOARD_WIDTH + 0.5, 0);
   context.lineTo(KEYBOARD_WIDTH + 0.5, height);
+  context.stroke();
+}
+
+/** 세로 스크롤과 무관하게 고정 표시할 피아노 롤 시간 눈금만 그립니다. */
+export function drawPianoRollRuler(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  view: PianoRollView,
+): void {
+  const gridWidth = width - KEYBOARD_WIDTH;
+  const stepTicks = view.ppq / view.subdivision;
+  const stepCount = view.totalTicks / stepTicks;
+  const stepWidth = gridWidth / stepCount;
+
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#11151d";
+  context.fillRect(0, 0, width, height);
+  context.font = "10px system-ui";
+  context.textBaseline = "middle";
+
+  for (let step = 0; step <= stepCount; step += 1) {
+    const x = KEYBOARD_WIDTH + step * stepWidth;
+    const isBeat = step % view.subdivision === 0;
+    const isBar = step % (view.subdivision * 4) === 0;
+    context.strokeStyle = isBar ? "#4a5060" : isBeat ? "#343a48" : "#252a35";
+    context.beginPath();
+    context.moveTo(Math.round(x) + 0.5, isBeat ? 0 : height * 0.55);
+    context.lineTo(Math.round(x) + 0.5, height);
+    context.stroke();
+    if (isBeat && step < stepCount && (isBar || stepWidth >= 28)) {
+      const beat = step / view.subdivision;
+      context.fillStyle = "#7f879a";
+      context.fillText(
+        stepWidth >= 28
+          ? `${Math.floor(beat / 4) + 1}.${(beat % 4) + 1}`
+          : `${Math.floor(beat / 4) + 1}`,
+        x + Math.min(5, Math.max(1, stepWidth * 0.15)),
+        height / 2,
+      );
+    }
+  }
+
+  context.fillStyle = "#171b24";
+  context.fillRect(0, 0, KEYBOARD_WIDTH, height);
+  context.strokeStyle = "#4a5060";
+  context.beginPath();
+  context.moveTo(KEYBOARD_WIDTH + 0.5, 0);
+  context.lineTo(KEYBOARD_WIDTH + 0.5, height);
+  context.stroke();
+  context.strokeStyle = "#3b4250";
+  context.beginPath();
+  context.moveTo(0, height - 0.5);
+  context.lineTo(width, height - 0.5);
   context.stroke();
 }

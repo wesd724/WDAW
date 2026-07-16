@@ -23,6 +23,7 @@ export class WebAudioSynth {
   #piano: GrandPianoEngine | undefined;
   #physicalModel: PhysicalModelEngine | undefined;
   #synthesisEngine: SynthesisEngineMode = "reference";
+  #outputGain = 1;
   readonly #voices = new Set<ActiveVoice>();
 
   constructor(
@@ -33,6 +34,16 @@ export class WebAudioSynth {
 
   setReverbSend(amount: number): void {
     this.masterBus?.setChannelSend(this.channelId, amount);
+  }
+
+  setOutputGain(amount: number): void {
+    const safeAmount = Math.max(0, Math.min(1, Number.isFinite(amount) ? amount : 0));
+    this.#outputGain = safeAmount;
+    if (this.masterBus) {
+      this.masterBus.setChannelGain(this.channelId, safeAmount);
+    } else if (this.#master && this.#context) {
+      this.#master.gain.setTargetAtTime(0.68 * safeAmount, this.#context.currentTime, 0.012);
+    }
   }
 
   setSynthesisEngine(mode: SynthesisEngineMode): SynthesisEngineMode {
@@ -78,10 +89,13 @@ export class WebAudioSynth {
     beatsPerMinute: number,
     controlChanges: readonly PlayableControlChange[] = [],
     envelope: SynthEnvelopeSettings = defaultSynthEnvelope(this.presetId),
+    requestedStartTime?: number,
   ): Promise<number> {
     const context = await this.#readyContext();
     this.stop();
-    const sequenceStart = context.currentTime + 0.04;
+    const sequenceStart = requestedStartTime === undefined
+      ? context.currentTime + 0.04
+      : Math.max(context.currentTime, requestedStartTime);
     let sequenceDuration = 0;
     const sustainEvents = controlChanges
       .filter((event) => event.controller === 64)
@@ -157,7 +171,7 @@ export class WebAudioSynth {
 
     if (!this.#master) {
       const master = context.createGain();
-      master.gain.value = 0.68;
+      master.gain.value = 0.68 * (this.masterBus ? 1 : this.#outputGain);
       if (channel) {
         master.connect(channel.destination);
       } else {

@@ -22,6 +22,7 @@ import {
   drumVoicePitchesForPattern,
 } from "./drum-voices";
 import { instrumentForId, projectInstrumentDefinitions } from "./instrument-catalog";
+import { constrainPlaylistClipDrag } from "./playlist-editing";
 
 export const PPQ = 960;
 export const MAX_BARS = 64;
@@ -33,6 +34,11 @@ let entitySequence = 0;
 export type SelectionMode = "replace" | "add" | "toggle";
 export type SnapDivision = 4 | 8 | 16 | 32;
 export type EditorView = "playlist" | "piano-roll" | "drum-sequencer";
+
+export interface NoteDragDelta {
+  readonly tick: number;
+  readonly pitch: number;
+}
 
 const MAX_PATTERN_EDIT_HISTORY = 100;
 
@@ -88,6 +94,26 @@ function mergeSelection(
   return [...selection];
 }
 
+export function constrainNoteDrag(
+  notes: readonly NoteEvent[],
+  noteIds: readonly string[],
+  deltaTick: number,
+  deltaPitch: number,
+  totalTicks: number,
+): NoteDragDelta {
+  const idSet = new Set(noteIds);
+  const movingNotes = notes.filter((note) => idSet.has(note.id));
+  if (movingNotes.length === 0) return { tick: 0, pitch: 0 };
+  const minStartTick = Math.min(...movingNotes.map((note) => note.startTick));
+  const maxEndTick = Math.max(...movingNotes.map((note) => note.startTick + note.durationTick));
+  const minNotePitch = Math.min(...movingNotes.map((note) => note.pitch));
+  const maxNotePitch = Math.max(...movingNotes.map((note) => note.pitch));
+  return {
+    tick: Math.max(-minStartTick, Math.min(totalTicks - maxEndTick, deltaTick)),
+    pitch: Math.max(MIN_PITCH - minNotePitch, Math.min(MAX_PITCH - maxNotePitch, deltaPitch)),
+  };
+}
+
 function patternBars(pattern: PatternDocument): number {
   return Math.max(1, Math.ceil(pattern.lengthTick / (PPQ * 4)));
 }
@@ -136,13 +162,20 @@ function recordPatternEdit(
   change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds">>,
 ): Partial<EditorState> {
   const history = patternEditHistory(state);
-  if (history.transactionStart) return change;
   const before = patternEditSnapshot(state);
   const after = patternEditSnapshot(state, change);
+  const commitsDraft = state.draftPatternId === state.activePatternId && after.notes.length > 0;
+  if (history.transactionStart) {
+    return {
+      ...change,
+      ...(commitsDraft ? { draftPatternId: undefined } : {}),
+    };
+  }
   if (patternEventsEqual(before, after)) return change;
   const command: PatternEditCommand = { patternId: state.activePatternId, before, after };
   return {
     ...change,
+    ...(commitsDraft ? { draftPatternId: undefined } : {}),
     patternEditHistories: {
       ...state.patternEditHistories,
       [state.activePatternId]: {
@@ -174,7 +207,40 @@ function synchronizeActivePattern(state: EditorState): readonly PatternDocument[
     : pattern);
 }
 
+const PATTERN_COLORS = ["#c6a0f6", "#89b4fa", "#8bd5ca", "#f9e2af", "#f38ba8"] as const;
+
+function createDraftPattern(instrumentId: string, committedPatternCount: number): PatternDocument {
+  const instrument = instrumentForId(instrumentId);
+  const isDrumPattern = instrument.kind === "procedural-drums";
+  return {
+    id: newId("pattern"),
+    name: `${instrument.name} 패턴 ${committedPatternCount + 1}`,
+    color: PATTERN_COLORS[committedPatternCount % PATTERN_COLORS.length]!,
+    instrumentId: instrument.id,
+    lengthTick: PPQ * 4,
+    reverbSend: isDrumPattern ? 0.08 : 0.12,
+    ...(isDrumPattern
+      ? { drumVoicePitches: [...DEFAULT_DRUM_VOICE_PITCHES] }
+      : {
+          synthEnvelope: defaultSynthEnvelope(instrument.presetId ?? "soft-piano"),
+          synthesisEngine: "reference" as const,
+        }),
+    notes: [],
+    controlChanges: [],
+  };
+}
+
+export function committedPatterns(
+  patterns: readonly PatternDocument[],
+  draftPatternId: string | undefined,
+): readonly PatternDocument[] {
+  return draftPatternId === undefined
+    ? patterns
+    : patterns.filter((pattern) => pattern.id !== draftPatternId);
+}
+
 const initialProject = createEmptyProject("local-project");
+const initialDraftPattern = createDraftPattern("instrument-soft-keys", 0);
 
 export interface EditorState {
   readonly projectId: string;
@@ -185,11 +251,11 @@ export interface EditorState {
   readonly playlistClips: readonly PlaylistClip[];
   readonly playlistBars: number;
   readonly activePatternId: string;
+  readonly draftPatternId: string | undefined;
   readonly editorView: EditorView;
   readonly notes: readonly NoteEvent[];
   readonly sustainEvents: readonly ControlChangeEvent[];
   readonly selectedNoteIds: readonly string[];
-  readonly inputPitch: number;
   readonly inputVelocity: number;
   readonly isPlaying: boolean;
   readonly bpm: number;
@@ -208,10 +274,15 @@ export interface EditorState {
   renamePlaylistTrack: (trackId: string, name: string) => void;
   deletePlaylistTrack: (trackId: string) => void;
   togglePlaylistTrackMute: (trackId: string) => void;
-  placeActivePattern: (trackId: string, startTick: number) => void;
-  movePlaylistClip: (clipId: string, trackId: string, startTick: number) => void;
+  placeActivePattern: (trackId: string, startTick: number) => string | undefined;
+  moveOrCopyPlaylistClips: (
+    clipIds: readonly string[],
+    deltaTick: number,
+    deltaTrack: number,
+    copy: boolean,
+  ) => readonly string[];
   resizePlaylistClip: (clipId: string, durationTick: number) => void;
-  removePlaylistClip: (clipId: string) => void;
+  removePlaylistClips: (clipIds: readonly string[]) => void;
   setPlaylistBars: (bars: number) => void;
   addNote: (pitch: number, startTick: number, selectionMode: SelectionMode) => void;
   selectNotes: (noteIds: readonly string[], selectionMode: SelectionMode) => void;
@@ -228,13 +299,13 @@ export interface EditorState {
   setPitchGain: (pitch: number, gain: number) => void;
   setSynthEnvelope: (settings: SynthEnvelopeSettings) => void;
   setSynthesisEngine: (engine: SynthesisEngine) => void;
+  setPatternOutputGain: (gain: number) => void;
   setPatternReverbSend: (gain: number) => void;
   setMasterReverb: (settings: ReverbSettings) => void;
   setMasterLimiter: (settings: LimiterSettings) => void;
   toggleSustainAtTick: (startTick: number) => void;
   removeSustainAtTick: (startTick: number) => void;
   clearSustainEvents: () => void;
-  setInputPitch: (pitch: number) => void;
   setInputVelocity: (velocity: number) => void;
   setBpm: (bpm: number) => void;
   setTotalBars: (totalBars: number) => void;
@@ -248,6 +319,7 @@ export interface EditorState {
 }
 
 export function editorStateToProject(state: EditorState): ProjectDocument {
+  const patterns = committedPatterns(synchronizeActivePattern(state), state.draftPatternId);
   return {
     schemaVersion: PROJECT_SCHEMA_VERSION,
     id: state.projectId,
@@ -256,7 +328,7 @@ export function editorStateToProject(state: EditorState): ProjectDocument {
     ppq: PPQ,
     tempoMap: [{ tick: 0, beatsPerMinute: state.bpm }],
     instruments: projectInstrumentDefinitions(),
-    patterns: synchronizeActivePattern(state),
+    patterns,
     masterEffects: state.masterEffects,
     playlist: {
       lengthTick: state.playlistBars * PPQ * 4,
@@ -270,21 +342,21 @@ export function editorStateToProject(state: EditorState): ProjectDocument {
 export const useEditorStore = create<EditorState>((set) => ({
   projectId: initialProject.id,
   projectName: initialProject.name,
-  patterns: initialProject.patterns,
+  patterns: [initialDraftPattern],
   masterEffects: initialProject.masterEffects ?? DEFAULT_MASTER_EFFECTS,
   playlistTracks: initialProject.playlist.tracks,
   playlistClips: initialProject.playlist.clips,
   playlistBars: Math.ceil(initialProject.playlist.lengthTick / (PPQ * 4)),
-  activePatternId: initialProject.patterns[0]!.id,
+  activePatternId: initialDraftPattern.id,
+  draftPatternId: initialDraftPattern.id,
   editorView: "playlist",
-  notes: initialProject.patterns[0]!.notes,
-  sustainEvents: initialProject.patterns[0]!.controlChanges,
+  notes: initialDraftPattern.notes,
+  sustainEvents: initialDraftPattern.controlChanges,
   selectedNoteIds: [],
-  inputPitch: 60,
   inputVelocity: 100,
   isPlaying: false,
   bpm: initialProject.tempoMap[0]?.beatsPerMinute ?? 120,
-  totalBars: patternBars(initialProject.patterns[0]!),
+  totalBars: patternBars(initialDraftPattern),
   pianoRollSnapDivision: 8,
   playlistSnapDivision: 8,
   patternEditHistories: {},
@@ -292,24 +364,26 @@ export const useEditorStore = create<EditorState>((set) => ({
   loadProject: (project) => set((state) => {
     const activePattern = project.patterns.find((pattern) => pattern.id === state.activePatternId)
       ?? project.patterns[0];
-    if (!activePattern) return {};
+    const draftPattern = activePattern ? undefined : createDraftPattern("instrument-soft-keys", 0);
+    const nextPattern = activePattern ?? draftPattern!;
     return {
       projectId: project.id,
       projectName: project.name,
-      patterns: project.patterns,
+      patterns: activePattern ? project.patterns : [nextPattern],
       masterEffects: project.masterEffects ?? DEFAULT_MASTER_EFFECTS,
       playlistTracks: project.playlist.tracks,
       playlistClips: project.playlist.clips,
       playlistBars: Math.max(1, Math.ceil(project.playlist.lengthTick / (PPQ * 4))),
-      activePatternId: activePattern.id,
-      notes: activePattern.notes,
-      sustainEvents: activePattern.controlChanges,
+      activePatternId: nextPattern.id,
+      draftPatternId: draftPattern?.id,
+      notes: nextPattern.notes,
+      sustainEvents: nextPattern.controlChanges,
       selectedNoteIds: [],
       bpm: project.tempoMap[0]?.beatsPerMinute ?? 120,
-      totalBars: patternBars(activePattern),
+      totalBars: patternBars(nextPattern),
       isPlaying: false,
       patternEditHistories: {},
-      editorView: state.editorView === "playlist" ? "playlist" : editorViewForPattern(activePattern),
+      editorView: state.editorView === "playlist" ? "playlist" : editorViewForPattern(nextPattern),
     };
   }),
   setProjectName: (name) => set({ projectName: name }),
@@ -318,43 +392,38 @@ export const useEditorStore = create<EditorState>((set) => ({
     ...(editorView === "playlist" ? { patterns: synchronizeActivePattern(state) } : {}),
   })),
   createPattern: (instrumentId) => set((state) => {
-    const patterns = synchronizeActivePattern(state);
-    const instrument = instrumentForId(instrumentId);
-    const isDrumPattern = instrument.kind === "procedural-drums";
-    const pattern: PatternDocument = {
-      id: newId("pattern"),
-      name: `${instrument.name} 패턴 ${patterns.length + 1}`,
-      color: ["#c6a0f6", "#89b4fa", "#8bd5ca", "#f9e2af", "#f38ba8"][patterns.length % 5]!,
-      instrumentId: instrument.id,
-      lengthTick: PPQ * 4,
-      reverbSend: isDrumPattern ? 0.08 : 0.12,
-      ...(isDrumPattern
-        ? { drumVoicePitches: [...DEFAULT_DRUM_VOICE_PITCHES] }
-        : {
-            synthEnvelope: defaultSynthEnvelope(instrument.presetId ?? "soft-piano"),
-            synthesisEngine: "reference" as const,
-          }),
-      notes: [],
-      controlChanges: [],
-    };
+    const synchronizedPatterns = synchronizeActivePattern(state);
+    const patterns = committedPatterns(synchronizedPatterns, state.draftPatternId);
+    const pattern = createDraftPattern(instrumentId, patterns.length);
+    const patternEditHistories = state.draftPatternId === undefined
+      ? state.patternEditHistories
+      : Object.fromEntries(
+          Object.entries(state.patternEditHistories)
+            .filter(([patternId]) => patternId !== state.draftPatternId),
+        ) as PatternEditHistories;
     return {
       patterns: [...patterns, pattern],
       activePatternId: pattern.id,
+      draftPatternId: pattern.id,
       notes: [],
       sustainEvents: [],
       selectedNoteIds: [],
       totalBars: 1,
+      patternEditHistories,
       editorView: editorViewForPattern(pattern),
     };
   }),
   selectPattern: (patternId) => set((state) => {
     if (patternId === state.activePatternId) return {};
-    const patterns = synchronizeActivePattern(state);
-    const pattern = patterns.find((candidate) => candidate.id === patternId);
+    const synchronizedPatterns = synchronizeActivePattern(state);
+    const pattern = synchronizedPatterns.find((candidate) => candidate.id === patternId);
     if (!pattern) return {};
+    const patterns = committedPatterns(synchronizedPatterns, state.draftPatternId);
+    if (!patterns.some((candidate) => candidate.id === patternId)) return {};
     return {
       patterns,
       activePatternId: pattern.id,
+      draftPatternId: undefined,
       notes: pattern.notes,
       sustainEvents: pattern.controlChanges,
       selectedNoteIds: [],
@@ -368,24 +437,45 @@ export const useEditorStore = create<EditorState>((set) => ({
       : pattern),
   })),
   deletePattern: (patternId) => set((state) => {
-    if (state.patterns.length <= 1) return {};
-    const patterns = synchronizeActivePattern(state).filter((pattern) => pattern.id !== patternId);
-    const next = patternId === state.activePatternId ? patterns[0]! : undefined;
+    const synchronizedPatterns = synchronizeActivePattern(state);
+    const target = synchronizedPatterns.find((pattern) => pattern.id === patternId);
+    if (!target || patternId === state.draftPatternId) return {};
+    const patterns = synchronizedPatterns.filter((pattern) => pattern.id !== patternId);
+    const next = patternId === state.activePatternId
+      ? committedPatterns(patterns, state.draftPatternId)[0]
+      : undefined;
     const patternEditHistories = Object.fromEntries(
       Object.entries(state.patternEditHistories).filter(([candidateId]) => candidateId !== patternId),
     ) as PatternEditHistories;
-    return {
+    const baseChange = {
       patterns,
       patternEditHistories,
       playlistClips: state.playlistClips.filter((clip) => clip.patternId !== patternId),
-      ...(next ? {
+    };
+    if (patternId !== state.activePatternId) return baseChange;
+    if (next) {
+      return {
+        ...baseChange,
+        draftPatternId: undefined,
         activePatternId: next.id,
         notes: next.notes,
         sustainEvents: next.controlChanges,
         selectedNoteIds: [],
         totalBars: patternBars(next),
         ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(next) }),
-      } : {}),
+      };
+    }
+    const draftPattern = createDraftPattern(target.instrumentId, 0);
+    return {
+      ...baseChange,
+      patterns: [draftPattern],
+      activePatternId: draftPattern.id,
+      draftPatternId: draftPattern.id,
+      notes: [],
+      sustainEvents: [],
+      selectedNoteIds: [],
+      totalBars: 1,
+      ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(draftPattern) }),
     };
   }),
   createPlaylistTrack: () => set((state) => ({
@@ -411,32 +501,72 @@ export const useEditorStore = create<EditorState>((set) => ({
       ? { ...track, muted: !track.muted }
       : track),
   })),
-  placeActivePattern: (trackId, startTick) => set((state) => {
-    const pattern = synchronizeActivePattern(state).find((candidate) => candidate.id === state.activePatternId);
-    if (!pattern) return {};
-    const maximumStart = Math.max(0, state.playlistBars * PPQ * 4 - pattern.lengthTick);
-    const clip: PlaylistClip = {
-      kind: "pattern",
-      id: newId("clip"),
-      trackId,
-      patternId: pattern.id,
-      startTick: Math.max(0, Math.min(maximumStart, startTick)),
-      durationTick: pattern.lengthTick,
-    };
-    return { patterns: synchronizeActivePattern(state), playlistClips: [...state.playlistClips, clip] };
-  }),
-  movePlaylistClip: (clipId, trackId, startTick) => set((state) => {
-    if (!state.playlistTracks.some((track) => track.id === trackId)) return {};
-    const clip = state.playlistClips.find((candidate) => candidate.id === clipId);
-    if (!clip) return {};
-    const maximumStart = Math.max(0, state.playlistBars * PPQ * 4 - clip.durationTick);
-    const safeStartTick = Math.max(0, Math.min(maximumStart, Math.round(startTick)));
-    return {
-      playlistClips: state.playlistClips.map((candidate) => candidate.id === clipId
-        ? { ...candidate, trackId, startTick: safeStartTick }
-        : candidate),
-    };
-  }),
+  placeActivePattern: (trackId, startTick) => {
+    let placedClipId: string | undefined;
+    set((state) => {
+      if (state.activePatternId === state.draftPatternId) return {};
+      if (!state.playlistTracks.some((track) => track.id === trackId)) return {};
+      const patterns = synchronizeActivePattern(state);
+      const pattern = patterns.find((candidate) => candidate.id === state.activePatternId);
+      if (!pattern) return {};
+      const maximumStart = Math.max(0, state.playlistBars * PPQ * 4 - pattern.lengthTick);
+      const clip: PlaylistClip = {
+        kind: "pattern",
+        id: newId("clip"),
+        trackId,
+        patternId: pattern.id,
+        startTick: Math.max(0, Math.min(maximumStart, startTick)),
+        durationTick: pattern.lengthTick,
+      };
+      placedClipId = clip.id;
+      return { patterns, playlistClips: [...state.playlistClips, clip] };
+    });
+    return placedClipId;
+  },
+  moveOrCopyPlaylistClips: (clipIds, deltaTick, deltaTrack, copy) => {
+    let affectedClipIds: readonly string[] = [];
+    set((state) => {
+      const selectedIds = new Set(clipIds);
+      const selectedClips = state.playlistClips.filter((clip) => selectedIds.has(clip.id));
+      if (selectedClips.length === 0) return {};
+      const trackIds = state.playlistTracks.map((track) => track.id);
+      const safeDelta = constrainPlaylistClipDrag(
+        state.playlistClips,
+        selectedClips.map((clip) => clip.id),
+        deltaTick,
+        deltaTrack,
+        state.playlistBars * PPQ * 4,
+        trackIds,
+      );
+      if (copy) {
+        const copies = selectedClips.map<PlaylistClip>((clip) => {
+          const sourceTrackIndex = trackIds.indexOf(clip.trackId);
+          return {
+            ...clip,
+            id: newId("clip"),
+            trackId: trackIds[sourceTrackIndex + safeDelta.track]!,
+            startTick: clip.startTick + safeDelta.tick,
+          };
+        });
+        affectedClipIds = copies.map((clip) => clip.id);
+        return { playlistClips: [...state.playlistClips, ...copies] };
+      }
+      affectedClipIds = selectedClips.map((clip) => clip.id);
+      if (safeDelta.tick === 0 && safeDelta.track === 0) return {};
+      return {
+        playlistClips: state.playlistClips.map((clip) => {
+          if (!selectedIds.has(clip.id)) return clip;
+          const sourceTrackIndex = trackIds.indexOf(clip.trackId);
+          return {
+            ...clip,
+            trackId: trackIds[sourceTrackIndex + safeDelta.track]!,
+            startTick: clip.startTick + safeDelta.tick,
+          };
+        }),
+      };
+    });
+    return affectedClipIds;
+  },
   resizePlaylistClip: (clipId, durationTick) => set((state) => {
     const patterns = synchronizeActivePattern(state);
     const clip = state.playlistClips.find((candidate) => candidate.id === clipId);
@@ -459,9 +589,12 @@ export const useEditorStore = create<EditorState>((set) => ({
         : candidate),
     };
   }),
-  removePlaylistClip: (clipId) => set((state) => ({
-    playlistClips: state.playlistClips.filter((clip) => clip.id !== clipId),
-  })),
+  removePlaylistClips: (clipIds) => set((state) => {
+    const removedIds = new Set(clipIds);
+    return {
+      playlistClips: state.playlistClips.filter((clip) => !removedIds.has(clip.id)),
+    };
+  }),
   setPlaylistBars: (bars) => set((state) => {
     const latestClipTick = state.playlistClips.reduce(
       (latest, clip) => Math.max(latest, clip.startTick + clip.durationTick),
@@ -484,7 +617,6 @@ export const useEditorStore = create<EditorState>((set) => ({
         notes: [...state.notes, note],
         selectedNoteIds: mergeSelection(state.selectedNoteIds, [note.id], selectionMode),
       }),
-      inputPitch: note.pitch,
     };
   }),
   selectNotes: (noteIds, selectionMode) => set((state) => {
@@ -494,26 +626,21 @@ export const useEditorStore = create<EditorState>((set) => ({
       : undefined;
     return {
       selectedNoteIds,
-      ...(selectedNote ? { inputPitch: selectedNote.pitch, inputVelocity: selectedNote.velocity } : {}),
+      ...(selectedNote ? { inputVelocity: selectedNote.velocity } : {}),
     };
   }),
   moveOrCopyNotes: (noteIds, deltaTick, deltaPitch, copy) => set((state) => {
     const idSet = new Set(noteIds);
     const movingNotes = state.notes.filter((note) => idSet.has(note.id));
     if (movingNotes.length === 0) return {};
-    const minStartTick = Math.min(...movingNotes.map((note) => note.startTick));
-    const maxEndTick = Math.max(...movingNotes.map((note) => note.startTick + note.durationTick));
-    const minNotePitch = Math.min(...movingNotes.map((note) => note.pitch));
-    const maxNotePitch = Math.max(...movingNotes.map((note) => note.pitch));
     const totalTicks = state.totalBars * PPQ * 4;
-    const safeDeltaTick = Math.max(-minStartTick, Math.min(totalTicks - maxEndTick, deltaTick));
-    const safeDeltaPitch = Math.max(MIN_PITCH - minNotePitch, Math.min(MAX_PITCH - maxNotePitch, deltaPitch));
+    const safeDelta = constrainNoteDrag(state.notes, noteIds, deltaTick, deltaPitch, totalTicks);
     if (copy) {
       const copies = movingNotes.map<NoteEvent>((note) => ({
         ...note,
         id: newId("note"),
-        startTick: note.startTick + safeDeltaTick,
-        pitch: note.pitch + safeDeltaPitch,
+        startTick: note.startTick + safeDelta.tick,
+        pitch: note.pitch + safeDelta.pitch,
       }));
       return recordPatternEdit(state, {
         notes: [...state.notes, ...copies],
@@ -522,7 +649,7 @@ export const useEditorStore = create<EditorState>((set) => ({
     }
     return recordPatternEdit(state, {
       notes: state.notes.map((note) => idSet.has(note.id)
-        ? { ...note, startTick: note.startTick + safeDeltaTick, pitch: note.pitch + safeDeltaPitch }
+        ? { ...note, startTick: note.startTick + safeDelta.tick, pitch: note.pitch + safeDelta.pitch }
         : note),
       selectedNoteIds: [...noteIds],
     });
@@ -631,6 +758,11 @@ export const useEditorStore = create<EditorState>((set) => ({
       ? { ...pattern, synthesisEngine }
       : pattern),
   })),
+  setPatternOutputGain: (outputGain) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, outputGain: clampGain(outputGain) }
+      : pattern),
+  })),
   setPatternReverbSend: (reverbSend) => set((state) => ({
     patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
       ? { ...pattern, reverbSend: clampGain(reverbSend) }
@@ -671,15 +803,6 @@ export const useEditorStore = create<EditorState>((set) => ({
   clearSustainEvents: () => set((state) => state.sustainEvents.length === 0
     ? {}
     : recordPatternEdit(state, { sustainEvents: [] })),
-  setInputPitch: (pitch) => set((state) => {
-    const inputPitch = clamp(Math.round(pitch), MIN_PITCH, MAX_PITCH);
-    const selectedNoteId = state.selectedNoteIds.length === 1 ? state.selectedNoteIds[0] : undefined;
-    const notes = state.notes.map((note) => note.id === selectedNoteId ? { ...note, pitch: inputPitch } : note);
-    return {
-      inputPitch,
-      ...recordPatternEdit(state, { notes }),
-    };
-  }),
   setInputVelocity: (velocity) => set((state) => {
     const inputVelocity = clamp(velocity, 1, 127);
     return {
@@ -745,7 +868,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       notes: command.before.notes,
       sustainEvents: command.before.sustainEvents,
       selectedNoteIds: command.before.selectedNoteIds,
-      ...(selectedNote ? { inputPitch: selectedNote.pitch, inputVelocity: selectedNote.velocity } : {}),
+      ...(selectedNote ? { inputVelocity: selectedNote.velocity } : {}),
       patternEditHistories: {
         ...state.patternEditHistories,
         [state.activePatternId]: {
@@ -767,7 +890,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       notes: command.after.notes,
       sustainEvents: command.after.sustainEvents,
       selectedNoteIds: command.after.selectedNoteIds,
-      ...(selectedNote ? { inputPitch: selectedNote.pitch, inputVelocity: selectedNote.velocity } : {}),
+      ...(selectedNote ? { inputVelocity: selectedNote.velocity } : {}),
       patternEditHistories: {
         ...state.patternEditHistories,
         [state.activePatternId]: {

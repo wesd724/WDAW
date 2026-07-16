@@ -9,6 +9,7 @@ interface ChokableHat {
 export class WebAudioDrumSynth {
   #context: AudioContext | undefined;
   #output: GainNode | undefined;
+  #outputGain = 1;
   readonly #sources = new Set<AudioScheduledSourceNode>();
   readonly #openHats = new Set<ChokableHat>();
 
@@ -21,6 +22,16 @@ export class WebAudioDrumSynth {
     this.masterBus?.setChannelSend(this.channelId, amount);
   }
 
+  setOutputGain(amount: number): void {
+    const safeAmount = Math.max(0, Math.min(1, Number.isFinite(amount) ? amount : 0));
+    this.#outputGain = safeAmount;
+    if (this.masterBus) {
+      this.masterBus.setChannelGain(this.channelId, safeAmount);
+    } else if (this.#output && this.#context) {
+      this.#output.gain.setTargetAtTime(0.72 * safeAmount, this.#context.currentTime, 0.012);
+    }
+  }
+
   async trigger(sound: DrumSound, velocity = 110): Promise<void> {
     const context = await this.#readyContext();
     const strength = Math.max(0.05, Math.min(1, velocity / 127));
@@ -31,10 +42,13 @@ export class WebAudioDrumSynth {
     hits: readonly PlayableDrumHit[],
     ppq: number,
     beatsPerMinute: number,
+    requestedStartTime?: number,
   ): Promise<number> {
     const context = await this.#readyContext();
     this.stop();
-    const sequenceStart = context.currentTime + 0.04;
+    const sequenceStart = requestedStartTime === undefined
+      ? context.currentTime + 0.04
+      : Math.max(context.currentTime, requestedStartTime);
     let sequenceDuration = 0;
 
     for (const hit of [...hits].sort((left, right) => left.startTick - right.startTick)) {
@@ -128,7 +142,7 @@ export class WebAudioDrumSynth {
     this.#context = context;
     if (!this.#output) {
       const output = context.createGain();
-      output.gain.value = 0.72;
+      output.gain.value = 0.72 * (this.masterBus ? 1 : this.#outputGain);
       if (channel) {
         output.connect(channel.destination);
       } else {

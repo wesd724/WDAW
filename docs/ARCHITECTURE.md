@@ -51,7 +51,7 @@ audio-engine/src/
   drum-synth.ts   절차적 드럼 공식과 Web Audio 그래프
 ```
 
-웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `SidebarBrowser.tsx`는 악기와 패턴 탭을 제공하고 `MusicGlossary.tsx`는 상단 네비게이션에서 여는 상세 용어 도움말 대화상자를 담당합니다. `InstrumentBrowser.tsx`와 `instrument-catalog.ts`는 계층형 악기 선택, 악기 정의 및 합성 프리셋 대응을 담당합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을 담당합니다. `PatternSoundControls.tsx`는 패턴 ADSR, 합성 렌더러 선택과 리버브 Send를, `MasterEffectsInspector.tsx`는 프로젝트 공용 리버브와 리미터를 편집합니다. `DrumSequencer.tsx`는 드럼 스텝·채널 볼륨 편집과 음색 미리듣기를 담당하고 `drum-voices.ts`는 MIDI 음정과 절차적 음색의 대응을 소유합니다. `playback-material.ts`는 패턴을 악기별 선율 이벤트와 드럼 이벤트로 펼치고 음정·채널 게인 및 `synthesisEngine`을 반영하며 `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `SidebarBrowser.tsx`는 악기와 패턴 탭을 제공하고 `MusicGlossary.tsx`는 상단 네비게이션에서 여는 상세 용어 도움말 대화상자를 담당합니다. `InstrumentBrowser.tsx`와 `instrument-catalog.ts`는 계층형 악기 선택, 악기 정의 및 합성 프리셋 대응을 담당합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `playlist-editing.ts`는 여러 클립의 선택 병합과 경계 제한 계산을 담당합니다. `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을 담당합니다. `timeline-zoom.ts`는 세 편집기의 눈금 휠 확대율, 포인터 시간 고정과 장치별 배율 복원을 공통 처리하며, passive가 아닌 눈금 전용 wheel 리스너로 기본 세로 스크롤과 분리합니다. `PatternSoundControls.tsx`는 패턴 전체 볼륨, ADSR, 합성 렌더러 선택과 리버브 Send를, `MasterEffectsInspector.tsx`는 프로젝트 공용 리버브와 리미터를 편집합니다. `DrumSequencer.tsx`는 드럼 스텝·채널 볼륨 편집과 음색 미리듣기를 담당하고 `drum-voices.ts`는 MIDI 음정과 절차적 음색의 대응을 소유합니다. `playback-material.ts`는 패턴을 악기별 선율 이벤트와 드럼 이벤트로 펼치고 패턴 전체 볼륨, 음정·채널 게인 및 `synthesisEngine`을 반영하며 `editor-store.ts`는 저장 전 임시 패턴을 포함한 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. `playback-cursor.ts`는 공용 오디오 시계를 tick 위치로 투영하고 `PlaybackPlayhead.tsx`는 React 재렌더 없이 플레이리스트·피아노 롤·CC64·드럼 위치선의 DOM transform을 갱신합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
 
 Physical DSP 파일은 Vite의 worker URL 번들 경계를 이용해 독립 JavaScript 모듈로 만들어지고 `audioWorklet.addModule()`로 렌더 스레드에 로드됩니다. 메인 스레드는 절대 sample frame으로 바꾼 note-on, release와 ADSR 값만 고정 큐에 전달합니다. Worklet은 시작할 때 48보이스, 이벤트 슬롯, 지연선과 공명 상태를 모두 할당하며 `process()`에서는 DOM, React, Promise, 로그와 파일 API를 사용하지 않습니다. 기준 Web Audio 그래프와 Physical 노드는 같은 패턴 채널·리버브 Send·마스터 버스 뒤에 연결되므로 저장 형식과 믹서 경계를 바꾸지 않고 비교할 수 있습니다.
 
@@ -68,13 +68,19 @@ ProjectDocument
     clips[] ──────── trackId + patternId + 시작/길이
 ```
 
-선율 악기와 드럼은 같은 `PatternDocument`를 사용합니다. `instrumentId`가 편집기와 재생 엔진을 결정하며, 드럼 패턴의 `NoteEvent.pitch`는 `drum-voices.ts`에서 General MIDI 35–81의 절차적 음색으로 변환합니다. 선택적인 `drumVoicePitches`는 패턴 편집기에 표시할 채널과 순서를 저장합니다. `pitchGains`와 `drumVoiceGains`는 패턴 안에서 음정 또는 드럼 채널별 볼륨 배율을 소유하고, `synthEnvelope`, `synthesisEngine`과 `reverbSend`는 패턴의 악기 인스턴스 설정을 소유합니다. 같은 패턴을 여러 클립으로 배치하면 이 음색 설정을 공유하지만 서로 다른 패턴은 같은 프리셋을 사용해도 독립적인 설정을 가집니다.
+선율 악기와 드럼은 같은 `PatternDocument`를 사용합니다. `instrumentId`가 편집기와 재생 엔진을 결정하며, 드럼 패턴의 `NoteEvent.pitch`는 `drum-voices.ts`에서 General MIDI 35–81의 절차적 음색으로 변환합니다. 선택적인 `drumVoicePitches`는 패턴 편집기에 표시할 채널과 순서를 저장합니다. `pitchGains`와 `drumVoiceGains`는 패턴 안에서 음정 또는 드럼 채널별 볼륨 배율을 소유하고, `outputGain`은 내부 밸런스를 유지하는 패턴 전체 출력, `synthEnvelope`, `synthesisEngine`과 `reverbSend`는 나머지 악기 인스턴스 설정을 소유합니다. 같은 패턴을 여러 클립으로 배치하면 이 음색 설정을 공유하지만 서로 다른 패턴은 같은 프리셋을 사용해도 독립적인 설정을 가집니다.
 
 ## UI
 
 React는 애플리케이션 외형과 접근 가능한 컨트롤을 렌더링합니다. Canvas는 데이터가 밀집된 편집기를 렌더링합니다. Canvas 렌더러는 뷰포트와 캐시 계층을 유지할 수 있지만 프로젝트 데이터의 두 번째 기준 저장소가 되어서는 안 됩니다.
 
 첫 구현은 Canvas 2D를 사용합니다. 대표적인 대형 프로젝트를 측정했을 때 Canvas 2D가 프레임 시간 목표를 만족하지 못하는 경우에만 WebGL 또는 PixiJS 같은 렌더러를 검토합니다.
+
+재생 위치선은 프로젝트 기준 데이터가 아니라 오디오 엔진 시계의 일시적인 투영입니다. React 상태를 애니메이션 프레임마다 갱신하지 않고, Canvas 편집 내용도 다시 그리지 않으며, 위치선 요소만 합성 가능한 CSS transform으로 이동합니다. 재생 범위와 다른 편집기로 전환하면 범위가 일치하는 위치선만 표시하고 정지·완료 시 모두 숨깁니다. 반면 포인터 입력 빈도로만 바뀌는 노트 이동·복사 미리보기는 `timeline-renderer`의 일시적 뷰 데이터로 Canvas를 다시 그리며 프로젝트 문서에는 기록하지 않습니다.
+
+`WorkspacePanelResizer.tsx`는 왼쪽 브라우저와 오른쪽 속성 패널의 포인터·키보드 너비 조절, 편집 영역의 최소 너비 보호 및 장치별 너비 복원을 담당합니다. 패널 너비와 편집기별 가로 확대율은 프로젝트 문서가 아니라 `localStorage`의 UI 환경설정에 저장하며 도메인 모델과 자동 저장 명령에는 참여하지 않습니다. 플레이리스트의 선택 클립 ID, 영역 선택 사각형과 이동·복사 미리보기도 React의 일시적 UI 상태이고, 포인터를 놓을 때만 `editor-store.ts`가 선택 묶음의 클립 문서를 한 번에 변경합니다. `PatternBrowser.tsx`의 패턴 선택은 플레이리스트에서는 배치 대상을 바꾸는 동작이고, 명시적인 `열기` 동작만 패턴 편집기로 전환합니다. `PlaylistEditor.tsx`의 상단 선택기도 같은 활성 패턴 상태를 사용합니다.
+
+악기 카탈로그에서 연 빈 편집기는 `editor-store.ts`의 `draftPatternId`로 식별합니다. 편집 UI와 오디오 미리듣기는 일반 패턴과 같은 구조를 사용하지만 `editorStateToProject()`는 임시 패턴을 제외합니다. 첫 `NoteEvent`를 추가하는 편집 명령이 임시 ID를 해제하므로 그 뒤 노트 수가 0개로 돌아가도 패턴은 직렬화됩니다. 저장된 패턴이 없을 때도 편집기에는 임시 패턴 하나를 둘 수 있지만 도메인 `ProjectDocument.patterns`는 빈 배열이며, 사이드바는 이를 기준으로 패턴 탭을 비활성화합니다.
 
 ## 도메인 편집
 

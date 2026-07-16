@@ -86,6 +86,7 @@ export interface PatternDocument {
   readonly pitchGains?: Readonly<Record<string, number>>;
   readonly synthEnvelope?: SynthEnvelopeSettings;
   readonly synthesisEngine?: SynthesisEngine;
+  readonly outputGain?: number;
   readonly reverbSend?: number;
   readonly notes: readonly NoteEvent[];
   readonly controlChanges: readonly ControlChangeEvent[];
@@ -178,7 +179,7 @@ export function isProjectDocument(value: unknown): value is ProjectDocument {
       || instrument.kind === "procedural-synth"
       || instrument.kind === "procedural-drums")
     && (instrument.presetId === undefined || typeof instrument.presetId === "string"))) return false;
-  if (!Array.isArray(value.patterns) || value.patterns.length === 0 || !value.patterns.every((pattern) =>
+  if (!Array.isArray(value.patterns) || !value.patterns.every((pattern) =>
     isRecord(pattern)
     && typeof pattern.id === "string"
     && typeof pattern.name === "string"
@@ -193,6 +194,8 @@ export function isProjectDocument(value: unknown): value is ProjectDocument {
     && (pattern.synthesisEngine === undefined
       || pattern.synthesisEngine === "reference"
       || pattern.synthesisEngine === "physical")
+    && (pattern.outputGain === undefined
+      || (isFiniteNumber(pattern.outputGain) && pattern.outputGain >= 0 && pattern.outputGain <= 1))
     && (pattern.reverbSend === undefined
       || (isFiniteNumber(pattern.reverbSend) && pattern.reverbSend >= 0 && pattern.reverbSend <= 1))
     && Array.isArray(pattern.notes)
@@ -239,15 +242,7 @@ export function createEmptyProject(id: string, name = "새 프로젝트"): Proje
       { id: "instrument-soft-keys", name: "소프트 피아노", kind: "soft-keys", presetId: "soft-piano" },
       { id: "instrument-procedural-drums", name: "절차적 드럼 키트", kind: "procedural-drums" },
     ],
-    patterns: [{
-      id: "pattern-1",
-      name: "패턴 1",
-      color: "#8bd5ca",
-      instrumentId: "instrument-soft-keys",
-      lengthTick: ppq * 4,
-      notes: [],
-      controlChanges: [],
-    }],
+    patterns: [],
     masterEffects: DEFAULT_MASTER_EFFECTS,
     playlist: {
       lengthTick: ppq * 4 * 16,
