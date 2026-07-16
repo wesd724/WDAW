@@ -20,13 +20,60 @@ export interface ControlChangeEvent {
   readonly value: number;
 }
 
-export type InstrumentKind = "soft-keys" | "procedural-drums";
+export type InstrumentKind = "soft-keys" | "procedural-synth" | "procedural-drums";
 
 export interface InstrumentDefinition {
   readonly id: string;
   readonly name: string;
   readonly kind: InstrumentKind;
+  readonly presetId?: string;
 }
+
+export interface SynthEnvelopeSettings {
+  readonly attackSeconds: number;
+  readonly decaySeconds: number;
+  readonly sustainLevel: number;
+  readonly releaseSeconds: number;
+}
+
+/** 패턴이 사용할 내장 합성 경로입니다. 기존 프로젝트는 참조 음색으로 해석합니다. */
+export type SynthesisEngine = "reference" | "physical";
+
+export interface ReverbSettings {
+  readonly enabled: boolean;
+  readonly returnLevel: number;
+  readonly decaySeconds: number;
+  readonly preDelaySeconds: number;
+  readonly dampingFrequency: number;
+}
+
+export interface LimiterSettings {
+  readonly enabled: boolean;
+  readonly thresholdDb: number;
+  readonly ceilingDb: number;
+  readonly releaseSeconds: number;
+}
+
+export interface MasterEffectsSettings {
+  readonly reverb: ReverbSettings;
+  readonly limiter: LimiterSettings;
+}
+
+export const DEFAULT_MASTER_EFFECTS: MasterEffectsSettings = {
+  reverb: {
+    enabled: true,
+    returnLevel: 0.22,
+    decaySeconds: 1.8,
+    preDelaySeconds: 0.018,
+    dampingFrequency: 6_500,
+  },
+  limiter: {
+    enabled: true,
+    thresholdDb: -6,
+    ceilingDb: -0.3,
+    releaseSeconds: 0.08,
+  },
+};
 
 export interface PatternDocument {
   readonly id: string;
@@ -34,6 +81,12 @@ export interface PatternDocument {
   readonly color: string;
   readonly instrumentId: string;
   readonly lengthTick: number;
+  readonly drumVoicePitches?: readonly number[];
+  readonly drumVoiceGains?: Readonly<Record<string, number>>;
+  readonly pitchGains?: Readonly<Record<string, number>>;
+  readonly synthEnvelope?: SynthEnvelopeSettings;
+  readonly synthesisEngine?: SynthesisEngine;
+  readonly reverbSend?: number;
   readonly notes: readonly NoteEvent[];
   readonly controlChanges: readonly ControlChangeEvent[];
 }
@@ -71,6 +124,7 @@ export interface ProjectDocument {
   readonly tempoMap: readonly TempoEvent[];
   readonly instruments: readonly InstrumentDefinition[];
   readonly patterns: readonly PatternDocument[];
+  readonly masterEffects?: MasterEffectsSettings;
   readonly playlist: PlaylistDocument;
   readonly updatedAt: number;
 }
@@ -81,6 +135,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function isGainMap(value: unknown): value is Readonly<Record<string, number>> {
+  return isRecord(value) && !Array.isArray(value) && Object.values(value).every((gain) =>
+    isFiniteNumber(gain) && gain >= 0 && gain <= 1);
+}
+
+function isSynthEnvelope(value: unknown): value is SynthEnvelopeSettings {
+  return isRecord(value)
+    && isFiniteNumber(value.attackSeconds) && value.attackSeconds >= 0 && value.attackSeconds <= 5
+    && isFiniteNumber(value.decaySeconds) && value.decaySeconds >= 0.001 && value.decaySeconds <= 10
+    && isFiniteNumber(value.sustainLevel) && value.sustainLevel >= 0 && value.sustainLevel <= 1
+    && isFiniteNumber(value.releaseSeconds) && value.releaseSeconds >= 0.001 && value.releaseSeconds <= 10;
+}
+
+function isMasterEffects(value: unknown): value is MasterEffectsSettings {
+  if (!isRecord(value) || !isRecord(value.reverb) || !isRecord(value.limiter)) return false;
+  return typeof value.reverb.enabled === "boolean"
+    && isFiniteNumber(value.reverb.returnLevel) && value.reverb.returnLevel >= 0 && value.reverb.returnLevel <= 1
+    && isFiniteNumber(value.reverb.decaySeconds) && value.reverb.decaySeconds >= 0.2 && value.reverb.decaySeconds <= 8
+    && isFiniteNumber(value.reverb.preDelaySeconds) && value.reverb.preDelaySeconds >= 0 && value.reverb.preDelaySeconds <= 0.2
+    && isFiniteNumber(value.reverb.dampingFrequency) && value.reverb.dampingFrequency >= 500 && value.reverb.dampingFrequency <= 20_000
+    && typeof value.limiter.enabled === "boolean"
+    && isFiniteNumber(value.limiter.thresholdDb) && value.limiter.thresholdDb >= -24 && value.limiter.thresholdDb <= 0
+    && isFiniteNumber(value.limiter.ceilingDb) && value.limiter.ceilingDb >= -12 && value.limiter.ceilingDb <= 0
+    && isFiniteNumber(value.limiter.releaseSeconds) && value.limiter.releaseSeconds >= 0.01 && value.limiter.releaseSeconds <= 1;
 }
 
 /** 저장소나 네트워크 경계에서 읽은 값이 현재 프로젝트 스키마인지 확인합니다. */
@@ -94,7 +174,10 @@ export function isProjectDocument(value: unknown): value is ProjectDocument {
     isRecord(instrument)
     && typeof instrument.id === "string"
     && typeof instrument.name === "string"
-    && (instrument.kind === "soft-keys" || instrument.kind === "procedural-drums"))) return false;
+    && (instrument.kind === "soft-keys"
+      || instrument.kind === "procedural-synth"
+      || instrument.kind === "procedural-drums")
+    && (instrument.presetId === undefined || typeof instrument.presetId === "string"))) return false;
   if (!Array.isArray(value.patterns) || value.patterns.length === 0 || !value.patterns.every((pattern) =>
     isRecord(pattern)
     && typeof pattern.id === "string"
@@ -102,6 +185,16 @@ export function isProjectDocument(value: unknown): value is ProjectDocument {
     && typeof pattern.color === "string"
     && typeof pattern.instrumentId === "string"
     && isFiniteNumber(pattern.lengthTick)
+    && (pattern.drumVoicePitches === undefined
+      || (Array.isArray(pattern.drumVoicePitches) && pattern.drumVoicePitches.every(isFiniteNumber)))
+    && (pattern.drumVoiceGains === undefined || isGainMap(pattern.drumVoiceGains))
+    && (pattern.pitchGains === undefined || isGainMap(pattern.pitchGains))
+    && (pattern.synthEnvelope === undefined || isSynthEnvelope(pattern.synthEnvelope))
+    && (pattern.synthesisEngine === undefined
+      || pattern.synthesisEngine === "reference"
+      || pattern.synthesisEngine === "physical")
+    && (pattern.reverbSend === undefined
+      || (isFiniteNumber(pattern.reverbSend) && pattern.reverbSend >= 0 && pattern.reverbSend <= 1))
     && Array.isArray(pattern.notes)
     && pattern.notes.every((note) => isRecord(note)
       && typeof note.id === "string"
@@ -115,6 +208,7 @@ export function isProjectDocument(value: unknown): value is ProjectDocument {
       && isFiniteNumber(control.startTick)
       && isFiniteNumber(control.controller)
       && isFiniteNumber(control.value)))) return false;
+  if (value.masterEffects !== undefined && !isMasterEffects(value.masterEffects)) return false;
   if (!isRecord(value.playlist) || !isFiniteNumber(value.playlist.lengthTick)) return false;
   if (!Array.isArray(value.playlist.tracks) || value.playlist.tracks.length === 0
     || !value.playlist.tracks.every((track) => isRecord(track)
@@ -142,8 +236,8 @@ export function createEmptyProject(id: string, name = "새 프로젝트"): Proje
     ppq,
     tempoMap: [{ tick: 0, beatsPerMinute: 120 }],
     instruments: [
-      { id: "instrument-soft-keys", name: "소프트 키", kind: "soft-keys" },
-      { id: "instrument-procedural-drums", name: "절차적 드럼", kind: "procedural-drums" },
+      { id: "instrument-soft-keys", name: "소프트 피아노", kind: "soft-keys", presetId: "soft-piano" },
+      { id: "instrument-procedural-drums", name: "절차적 드럼 키트", kind: "procedural-drums" },
     ],
     patterns: [{
       id: "pattern-1",
@@ -154,6 +248,7 @@ export function createEmptyProject(id: string, name = "새 프로젝트"): Proje
       notes: [],
       controlChanges: [],
     }],
+    masterEffects: DEFAULT_MASTER_EFFECTS,
     playlist: {
       lengthTick: ppq * 4 * 16,
       tracks: [

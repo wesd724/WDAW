@@ -34,11 +34,26 @@ Canvas 편집기 <---- 뷰포트 스냅샷 ---- 도메인/엔진 읽기 모델
 audio-engine/src/
   index.ts        공개 export
   time.ts         tick, 초, BPM 및 트랜스포트 계약
-  soft-keys.ts    배음 합성 건반과 서스테인 감쇠
+  synth-presets.ts 19개 선율 음색의 절차적 합성 매개변수
+  scheduled-voice.ts 예약된 보이스의 소스·노드·정리 계약
+  modeled-voice.ts 절차적 보이스 옵션, 시간 계산, ADSR, 몸통 필터와 잡음 공유 유틸리티
+  grand-piano.ts 5–10부분음·다중 현·해머·울림판 기반 가산 피아노
+  modeled-instruments.ts 악기군 디스패치와 첼레스타·벨 금속 모드
+  keyboard-instruments.ts FM 일렉트릭 피아노, 드로바 오르간과 감산 신스 베이스
+  plucked-instruments.ts Karplus–Strong 하프시코드·현·어쿠스틱 베이스
+  orchestral-instruments.ts 부분음별 시간 변화를 가진 활 현과 관악 보이스
+  physical-model-contract.ts Physical 프리셋 대응, 메시지와 엔진 모드 계약
+  physical-model.ts AudioWorklet 모듈 로딩과 메인 스레드 스케줄 어댑터
+  physical-model.worklet.ts 고정 보이스 풀, waveguide와 비선형 실시간 DSP
+  soft-keys.ts    선율 보이스 선택, 스케줄링과 서스테인 감쇠
+  master-bus.ts   패턴 채널, 공용 리버브 return과 마스터 리미터
+  drum-types.ts   47개 절차적 타악기 식별자와 재생 이벤트 계약
   drum-synth.ts   절차적 드럼 공식과 Web Audio 그래프
 ```
 
-웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을 담당합니다. `DrumSequencer.tsx`는 드럼 스텝 편집과 음색 미리듣기를 담당하고 `drum-voices.ts`는 MIDI 음정과 절차적 음색의 대응을 소유합니다. `playback-material.ts`는 건반과 드럼 패턴을 재생 이벤트로 펼치며 `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+웹 UI도 `App.tsx`가 화면과 자동 저장을 조립합니다. `SidebarBrowser.tsx`는 악기와 패턴 탭을 제공하고 `MusicGlossary.tsx`는 상단 네비게이션에서 여는 상세 용어 도움말 대화상자를 담당합니다. `InstrumentBrowser.tsx`와 `instrument-catalog.ts`는 계층형 악기 선택, 악기 정의 및 합성 프리셋 대응을 담당합니다. `PlaylistEditor.tsx`와 `PatternBrowser.tsx`는 자유 편곡 및 패턴 목록을, `PianoRollCanvas.tsx`와 `SustainLane.tsx`는 노트 및 CC64 편집을 담당합니다. `PatternSoundControls.tsx`는 패턴 ADSR, 합성 렌더러 선택과 리버브 Send를, `MasterEffectsInspector.tsx`는 프로젝트 공용 리버브와 리미터를 편집합니다. `DrumSequencer.tsx`는 드럼 스텝·채널 볼륨 편집과 음색 미리듣기를 담당하고 `drum-voices.ts`는 MIDI 음정과 절차적 음색의 대응을 소유합니다. `playback-material.ts`는 패턴을 악기별 선율 이벤트와 드럼 이벤트로 펼치고 음정·채널 게인 및 `synthesisEngine`을 반영하며 `editor-store.ts`는 현재 편집 상태와 프로젝트 문서 변환을 담당합니다. 오디오 공식은 React 컴포넌트에 작성하지 않습니다.
+
+Physical DSP 파일은 Vite의 worker URL 번들 경계를 이용해 독립 JavaScript 모듈로 만들어지고 `audioWorklet.addModule()`로 렌더 스레드에 로드됩니다. 메인 스레드는 절대 sample frame으로 바꾼 note-on, release와 ADSR 값만 고정 큐에 전달합니다. Worklet은 시작할 때 48보이스, 이벤트 슬롯, 지연선과 공명 상태를 모두 할당하며 `process()`에서는 DOM, React, Promise, 로그와 파일 API를 사용하지 않습니다. 기준 Web Audio 그래프와 Physical 노드는 같은 패턴 채널·리버브 Send·마스터 버스 뒤에 연결되므로 저장 형식과 믹서 경계를 바꾸지 않고 비교할 수 있습니다.
 
 ## 자유 플레이리스트 모델
 
@@ -53,7 +68,7 @@ ProjectDocument
     clips[] ──────── trackId + patternId + 시작/길이
 ```
 
-건반과 드럼은 같은 `PatternDocument`를 사용합니다. `instrumentId`가 편집기와 재생 엔진을 결정하며, 드럼 패턴의 `NoteEvent.pitch`는 `drum-voices.ts`에서 킥·스네어 등의 절차적 음색으로 변환합니다. 이 방식으로 저장·클립 배치·이름 변경 같은 공통 기능을 중복하지 않습니다.
+선율 악기와 드럼은 같은 `PatternDocument`를 사용합니다. `instrumentId`가 편집기와 재생 엔진을 결정하며, 드럼 패턴의 `NoteEvent.pitch`는 `drum-voices.ts`에서 General MIDI 35–81의 절차적 음색으로 변환합니다. 선택적인 `drumVoicePitches`는 패턴 편집기에 표시할 채널과 순서를 저장합니다. `pitchGains`와 `drumVoiceGains`는 패턴 안에서 음정 또는 드럼 채널별 볼륨 배율을 소유하고, `synthEnvelope`, `synthesisEngine`과 `reverbSend`는 패턴의 악기 인스턴스 설정을 소유합니다. 같은 패턴을 여러 클립으로 배치하면 이 음색 설정을 공유하지만 서로 다른 패턴은 같은 프리셋을 사용해도 독립적인 설정을 가집니다.
 
 ## UI
 
@@ -64,6 +79,10 @@ React는 애플리케이션 외형과 접근 가능한 컨트롤을 렌더링합
 ## 도메인 편집
 
 영구적인 모든 편집은 명령으로 표현합니다. 명령은 입력을 검증하고 현재 프로젝트를 변환하며 실행 취소/다시 실행 및 저장에 필요한 정보를 만듭니다. 드래그 중에는 일시적 변경을 미리 보여줄 수 있지만, 드래그가 끝날 때 하나로 합쳐진 명령만 기록합니다.
+
+현재 첫 실행 취소 구현은 `apps/web` 편집 저장소에서 패턴별 노트·CC64·드럼 히트의 변경 전후 스냅샷을 하나의 편집 명령으로 기록합니다. 각 패턴은 최근 100개 명령을 메모리에 보관하며 노트 이동·복사·길이 조절과 드럼 페인팅은 포인터를 놓을 때 하나로 병합합니다. 패턴을 바꿔도 각 패턴의 기록은 유지하지만 새로고침이나 프로젝트 다시 불러오기에서는 기록을 초기화합니다. 트랙·클립·패턴 음색 설정까지 같은 도메인 명령 계층으로 옮기는 작업은 아직 남아 있습니다.
+
+플레이리스트와 피아노 롤의 스냅은 서로 다른 UI 상태입니다. 플레이리스트 스냅은 클립 배치·이동·길이 조절에만, 피아노 롤 스냅은 노트와 CC64 입력·이동·길이 조절에만 적용합니다. 드럼 스텝 시퀀서는 현재 고정 1/16 격자를 사용합니다.
 
 음악적 위치와 오디오 샘플 위치를 구분합니다.
 

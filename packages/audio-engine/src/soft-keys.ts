@@ -1,20 +1,63 @@
 import { ticksToSeconds, type PlayableControlChange, type PlayableNote } from "./time";
+import { defaultSynthEnvelope, synthPreset, type SynthEnvelopeSettings, type SynthPresetId } from "./synth-presets";
+import type { WebAudioMasterBus } from "./master-bus";
+import { scheduleModeledInstrumentVoice } from "./modeled-instruments";
+import { GrandPianoEngine, pianoCharacterForPreset } from "./grand-piano";
+import { PhysicalModelEngine } from "./physical-model";
+import { scheduleGainEnvelope, voiceTiming } from "./modeled-voice";
+import {
+  supportsPhysicalModel,
+  type SynthesisEngineMode,
+} from "./physical-model-contract";
 
 interface ActiveVoice {
-  readonly oscillators: readonly OscillatorNode[];
-  readonly gains: readonly GainNode[];
+  readonly sources: readonly AudioScheduledSourceNode[];
+  readonly nodes: readonly AudioNode[];
+  readonly cleanup: (() => void) | undefined;
 }
 
 export class WebAudioSynth {
   #context: AudioContext | undefined;
+  #localOutput: DynamicsCompressorNode | undefined;
   #master: GainNode | undefined;
+  #piano: GrandPianoEngine | undefined;
+  #physicalModel: PhysicalModelEngine | undefined;
+  #synthesisEngine: SynthesisEngineMode = "reference";
   readonly #voices = new Set<ActiveVoice>();
+
+  constructor(
+    readonly presetId: SynthPresetId = "soft-piano",
+    readonly masterBus?: WebAudioMasterBus,
+    readonly channelId: string = presetId,
+  ) {}
+
+  setReverbSend(amount: number): void {
+    this.masterBus?.setChannelSend(this.channelId, amount);
+  }
+
+  setSynthesisEngine(mode: SynthesisEngineMode): SynthesisEngineMode {
+    const nextMode = mode === "physical" && supportsPhysicalModel(this.presetId)
+      ? "physical"
+      : "reference";
+    if (nextMode === this.#synthesisEngine) return nextMode;
+    this.stop();
+    this.#synthesisEngine = nextMode;
+    if (nextMode === "physical") {
+      this.#piano?.dispose();
+      this.#piano = undefined;
+    } else {
+      this.#physicalModel?.dispose();
+      this.#physicalModel = undefined;
+    }
+    return nextMode;
+  }
 
   async preview(
     pitch: number,
     velocity = 100,
     durationSeconds = 0.22,
-    sustain = false,
+    envelope: SynthEnvelopeSettings = defaultSynthEnvelope(this.presetId),
+    gain = 1,
   ): Promise<void> {
     const context = await this.#readyContext();
     this.#scheduleVoice(
@@ -23,7 +66,9 @@ export class WebAudioSynth {
       velocity,
       context.currentTime,
       durationSeconds,
-      sustain ? this.#naturalSustainHold(pitch) : 0,
+      0,
+      envelope,
+      gain,
     );
   }
 
@@ -32,6 +77,7 @@ export class WebAudioSynth {
     ppq: number,
     beatsPerMinute: number,
     controlChanges: readonly PlayableControlChange[] = [],
+    envelope: SynthEnvelopeSettings = defaultSynthEnvelope(this.presetId),
   ): Promise<number> {
     const context = await this.#readyContext();
     this.stop();
@@ -63,6 +109,8 @@ export class WebAudioSynth {
         sequenceStart + start,
         duration,
         pedalHoldSeconds,
+        envelope,
+        note.gain ?? 1,
       );
       sequenceDuration = Math.max(sequenceDuration, start + duration + tail);
     }
@@ -71,39 +119,73 @@ export class WebAudioSynth {
   }
 
   stop(): void {
-    for (const voice of this.#voices) {
-      for (const oscillator of voice.oscillators) {
+    for (const voice of [...this.#voices]) {
+      for (const source of voice.sources) {
         try {
-          oscillator.stop();
+          source.stop();
         } catch {
-          // 이미 종료된 음성은 무시합니다.
+          // 이미 종료된 소스는 무시합니다.
         }
-        oscillator.disconnect();
       }
-      for (const gain of voice.gains) gain.disconnect();
+      this.#releaseVoice(voice);
     }
-    this.#voices.clear();
+    this.#piano?.reset();
+    this.#physicalModel?.reset();
+  }
+
+  dispose(): void {
+    this.stop();
+    this.#piano?.dispose();
+    this.#piano = undefined;
+    this.#physicalModel?.dispose();
+    this.#physicalModel = undefined;
+    this.#master?.disconnect();
+    this.#master = undefined;
+    this.#localOutput?.disconnect();
+    this.#localOutput = undefined;
+    if (!this.masterBus) {
+      const context = this.#context;
+      this.#context = undefined;
+      if (context && context.state !== "closed") void context.close();
+    }
   }
 
   async #readyContext(): Promise<AudioContext> {
-    const context = this.#context ?? new AudioContext({ latencyHint: "interactive" });
+    const channel = this.masterBus ? await this.masterBus.readyChannel(this.channelId) : undefined;
+    const context = channel?.context ?? this.#context ?? new AudioContext({ latencyHint: "interactive" });
     this.#context = context;
 
     if (!this.#master) {
       const master = context.createGain();
-      const compressor = context.createDynamicsCompressor();
       master.gain.value = 0.68;
-      compressor.threshold.value = -12;
-      compressor.knee.value = 14;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.18;
-      master.connect(compressor);
-      compressor.connect(context.destination);
+      if (channel) {
+        master.connect(channel.destination);
+      } else {
+        const compressor = context.createDynamicsCompressor();
+        compressor.threshold.value = -12;
+        compressor.knee.value = 14;
+        compressor.ratio.value = 4;
+        compressor.attack.value = 0.003;
+        compressor.release.value = 0.18;
+        compressor.connect(context.destination);
+        master.connect(compressor);
+        this.#localOutput = compressor;
+      }
       this.#master = master;
     }
 
     if (context.state === "suspended") await context.resume();
+
+    if (this.#synthesisEngine === "physical") {
+      if (!this.#physicalModel) {
+        this.#physicalModel = await PhysicalModelEngine.create(context, this.#master, this.presetId);
+      }
+    } else {
+      const pianoCharacter = pianoCharacterForPreset(this.presetId);
+      if (pianoCharacter && !this.#piano) {
+        this.#piano = new GrandPianoEngine(context, this.#master, pianoCharacter);
+      }
+    }
     return context;
   }
 
@@ -114,56 +196,114 @@ export class WebAudioSynth {
     startTime: number,
     durationSeconds: number,
     pedalHoldSeconds: number,
+    envelope: SynthEnvelopeSettings,
+    gain: number,
   ): number {
+    if (this.#physicalModel) {
+      return this.#physicalModel.scheduleVoice({
+        pitch,
+        velocity,
+        startTime,
+        durationSeconds,
+        pedalHoldSeconds,
+        envelope,
+        gain,
+      });
+    }
+
+    if (this.#piano) {
+      const pianoVoice = this.#piano.scheduleVoice({
+        pitch,
+        velocity,
+        startTime,
+        durationSeconds,
+        pedalHoldSeconds,
+        envelope,
+        gain,
+      });
+      this.#trackVoice(pianoVoice.sources, pianoVoice.nodes, pianoVoice.cleanup);
+      return pianoVoice.tailSeconds;
+    }
+
+    const modeledVoice = scheduleModeledInstrumentVoice(
+      context,
+      this.#master ?? context.destination,
+      this.presetId,
+      {
+        pitch,
+        velocity,
+        startTime,
+        durationSeconds,
+        pedalHoldSeconds,
+        envelope,
+        gain,
+      },
+    );
+    if (modeledVoice) {
+      this.#trackVoice(modeledVoice.sources, modeledVoice.nodes, modeledVoice.cleanup);
+      return modeledVoice.tailSeconds;
+    }
+
+    const preset = synthPreset(this.presetId);
+    const timing = voiceTiming({
+      pitch,
+      velocity,
+      startTime,
+      durationSeconds,
+      pedalHoldSeconds,
+      envelope,
+      gain,
+    });
     const frequency = 440 * 2 ** ((pitch - 69) / 12);
-    const velocityGain = Math.max(0.0001, Math.min(1, velocity / 127) * 0.2);
-    const attackEnd = startTime + 0.006;
-    const noteOffTime = startTime + durationSeconds;
-    const releaseDuration = pedalHoldSeconds > 0 ? 0.2 : 0.09;
-    const releaseStart = pedalHoldSeconds > 0
-      ? noteOffTime + pedalHoldSeconds
-      : startTime + Math.max(0.06, durationSeconds * 0.72);
-    const endTime = pedalHoldSeconds > 0 ? releaseStart + releaseDuration : noteOffTime + releaseDuration;
-    const partials = [
-      { ratio: 1, level: 1, decay: pedalHoldSeconds > 0 ? 0.26 : 0.34 },
-      { ratio: 2.003, level: 0.16, decay: pedalHoldSeconds > 0 ? 0.075 : 0.12 },
-      { ratio: 3.009, level: 0.045, decay: pedalHoldSeconds > 0 ? 0.028 : 0.05 },
-      { ratio: 4.018, level: 0.018, decay: 0.012 },
-    ] as const;
+    const velocityGain = Math.max(
+      0.0001,
+      Math.min(1, velocity / 127) * preset.masterGain * Math.max(0, Math.min(1, gain)),
+    );
     const oscillators: OscillatorNode[] = [];
     const gains: GainNode[] = [];
 
-    for (const partial of partials) {
+    for (const partial of preset.partials) {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       const peakGain = Math.max(0.0001, velocityGain * partial.level);
-      const releaseGain = Math.max(0.0001, peakGain * partial.decay);
-
-      oscillator.type = "sine";
+      oscillator.type = partial.waveform;
       oscillator.frequency.setValueAtTime(frequency * partial.ratio, startTime);
-      gain.gain.setValueAtTime(0.0001, startTime);
-      gain.gain.exponentialRampToValueAtTime(peakGain, attackEnd);
-      gain.gain.exponentialRampToValueAtTime(releaseGain, releaseStart);
-      gain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+      scheduleGainEnvelope(gain.gain, startTime, peakGain, timing);
       oscillator.connect(gain);
       gain.connect(this.#master ?? context.destination);
       oscillator.start(startTime);
-      oscillator.stop(endTime);
+      oscillator.stop(timing.endTime);
       oscillators.push(oscillator);
       gains.push(gain);
     }
 
-    const voice: ActiveVoice = { oscillators, gains };
+    this.#trackVoice(oscillators, gains);
+    return pedalHoldSeconds + timing.releaseSeconds;
+  }
+
+  #trackVoice(
+    sources: readonly AudioScheduledSourceNode[],
+    nodes: readonly AudioNode[],
+    cleanup?: () => void,
+  ): void {
+    const voice: ActiveVoice = { sources, nodes, cleanup };
     this.#voices.add(voice);
-    oscillators[0]?.addEventListener("ended", () => {
-      for (const oscillator of oscillators) oscillator.disconnect();
-      for (const gain of gains) gain.disconnect();
-      this.#voices.delete(voice);
+    sources[0]?.addEventListener("ended", () => {
+      this.#releaseVoice(voice);
     });
-    return pedalHoldSeconds + releaseDuration;
+  }
+
+  #releaseVoice(voice: ActiveVoice): void {
+    if (!this.#voices.delete(voice)) return;
+    for (const source of voice.sources) source.disconnect();
+    for (const node of voice.nodes) node.disconnect();
+    voice.cleanup?.();
   }
 
   #naturalSustainHold(pitch: number): number {
-    return Math.max(1.15, Math.min(2.7, 2.45 - (pitch - 48) * 0.018));
+    const preset = synthPreset(this.presetId);
+    const pitchFactor = 1 - Math.max(0, pitch - 48) / 120;
+    return preset.sustainMinimumSeconds
+      + (preset.sustainMaximumSeconds - preset.sustainMinimumSeconds) * pitchFactor;
   }
 }

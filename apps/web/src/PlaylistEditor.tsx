@@ -1,21 +1,37 @@
 import { useRef, useState, type PointerEvent } from "react";
-import { MAX_BARS, PPQ, editorViewForPattern, ticksForDivision, useEditorStore } from "./editor-store";
+import {
+  MAX_BARS,
+  PPQ,
+  editorViewForPattern,
+  ticksForDivision,
+  type SnapDivision,
+  useEditorStore,
+} from "./editor-store";
 
 const TRACK_HEADER_WIDTH = 170;
 const BAR_WIDTH = 160;
 const TRACK_ROW_HEIGHT = 68;
 const DRAG_THRESHOLD_PX = 3;
 
+type ClipDragMode = "move" | "resize";
+
 interface ClipDragState {
   readonly clipId: string;
   readonly pointerId: number;
+  readonly mode: ClipDragMode;
   readonly originClientX: number;
   readonly originStartTick: number;
+  readonly originDurationTick: number;
   readonly originTrackId: string;
   readonly trackId: string;
   readonly startTick: number;
   readonly durationTick: number;
   readonly moved: boolean;
+}
+
+function formatClipLength(durationTick: number): string {
+  const bars = durationTick / (PPQ * 4);
+  return `${Number.isInteger(bars) ? bars : Number(bars.toFixed(3))}마디`;
 }
 
 export function PlaylistEditor() {
@@ -25,17 +41,19 @@ export function PlaylistEditor() {
     playlistTracks,
     playlistClips,
     playlistBars,
-    snapDivision,
+    playlistSnapDivision,
     createPlaylistTrack,
     renamePlaylistTrack,
     deletePlaylistTrack,
     togglePlaylistTrackMute,
     placeActivePattern,
     movePlaylistClip,
+    resizePlaylistClip,
     removePlaylistClip,
     selectPattern,
     setEditorView,
     setPlaylistBars,
+    setPlaylistSnapDivision,
   } = useEditorStore();
   const [clipDrag, setClipDrag] = useState<ClipDragState>();
   const clipDragRef = useRef<ClipDragState | undefined>(undefined);
@@ -52,21 +70,24 @@ export function PlaylistEditor() {
     if (event.button !== 0 || event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const rawTick = ((event.clientX - bounds.left) / bounds.width) * totalTicks;
-    const snapTick = ticksForDivision(snapDivision);
+    const snapTick = ticksForDivision(playlistSnapDivision);
     placeActivePattern(trackId, Math.round(rawTick / snapTick) * snapTick);
   };
 
-  const startClipDrag = (event: PointerEvent<HTMLButtonElement>, clipId: string) => {
+  const startClipDrag = (event: PointerEvent<HTMLElement>, clipId: string, mode: ClipDragMode) => {
     if (event.button !== 0) return;
     const clip = playlistClips.find((candidate) => candidate.id === clipId);
     if (!clip) return;
     event.stopPropagation();
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     updateClipDrag({
       clipId,
       pointerId: event.pointerId,
+      mode,
       originClientX: event.clientX,
       originStartTick: clip.startTick,
+      originDurationTick: clip.durationTick,
       originTrackId: clip.trackId,
       trackId: clip.trackId,
       startTick: clip.startTick,
@@ -75,11 +96,29 @@ export function PlaylistEditor() {
     });
   };
 
-  const dragClip = (event: PointerEvent<HTMLButtonElement>) => {
+  const dragClip = (event: PointerEvent<HTMLElement>) => {
     const current = clipDragRef.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    const snapTick = ticksForDivision(snapDivision);
+    const snapTick = ticksForDivision(playlistSnapDivision);
     const deltaTick = ((event.clientX - current.originClientX) / BAR_WIDTH) * PPQ * 4;
+    if (current.mode === "resize") {
+      const clip = playlistClips.find((candidate) => candidate.id === current.clipId);
+      const pattern = patterns.find((candidate) => candidate.id === clip?.patternId);
+      const maximumDuration = Math.min(
+        pattern?.lengthTick ?? current.originDurationTick,
+        totalTicks - current.originStartTick,
+      );
+      const durationTick = Math.max(
+        snapTick,
+        Math.min(
+          maximumDuration,
+          current.originDurationTick + Math.round(deltaTick / snapTick) * snapTick,
+        ),
+      );
+      const moved = current.moved || Math.abs(event.clientX - current.originClientX) >= DRAG_THRESHOLD_PX;
+      updateClipDrag({ ...current, durationTick, moved });
+      return;
+    }
     const maximumStart = Math.max(0, totalTicks - current.durationTick);
     const startTick = Math.max(
       0,
@@ -99,17 +138,20 @@ export function PlaylistEditor() {
     updateClipDrag({ ...current, trackId, startTick, moved });
   };
 
-  const finishClipDrag = (event: PointerEvent<HTMLButtonElement>) => {
+  const finishClipDrag = (event: PointerEvent<HTMLElement>) => {
     const current = clipDragRef.current;
     if (!current || current.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    if (current.moved) movePlaylistClip(current.clipId, current.trackId, current.startTick);
+    if (current.moved) {
+      if (current.mode === "resize") resizePlaylistClip(current.clipId, current.durationTick);
+      else movePlaylistClip(current.clipId, current.trackId, current.startTick);
+    }
     updateClipDrag(undefined);
   };
 
-  const cancelClipDrag = (event: PointerEvent<HTMLButtonElement>) => {
+  const cancelClipDrag = (event: PointerEvent<HTMLElement>) => {
     if (clipDragRef.current?.pointerId !== event.pointerId) return;
     updateClipDrag(undefined);
   };
@@ -119,10 +161,22 @@ export function PlaylistEditor() {
       <header className="editor-header">
         <div>
           <strong>플레이리스트</strong>
-          <span>빈 곳 클릭: 패턴 배치 · 클립 드래그: 시간/트랙 이동 · 우클릭: 삭제 · 더블클릭: 편집</span>
+          <span>빈 곳 클릭: 패턴 배치 · 클립 드래그: 이동 · 오른쪽 끝 드래그: 길이 · 우클릭: 삭제</span>
         </div>
         <div className="editor-controls">
           <span>배치 패턴: {activePattern?.name ?? "없음"}</span>
+          <label>
+            스냅
+            <select
+              value={playlistSnapDivision}
+              onChange={(event) => setPlaylistSnapDivision(Number(event.currentTarget.value) as SnapDivision)}
+            >
+              <option value="4">1/4</option>
+              <option value="8">1/8</option>
+              <option value="16">1/16</option>
+              <option value="32">1/32</option>
+            </select>
+          </label>
           <label>
             마디
             <input
@@ -177,41 +231,79 @@ export function PlaylistEditor() {
                       const pattern = patterns.find((candidate) => candidate.id === clip.patternId);
                       if (!pattern) return null;
                       const displayedStartTick = clipDrag?.clipId === clip.id ? clipDrag.startTick : clip.startTick;
+                      const displayedDurationTick = clipDrag?.clipId === clip.id
+                        ? clipDrag.durationTick
+                        : clip.durationTick;
                       const dragging = clipDrag?.clipId === clip.id;
                       const sourceTrackIndex = playlistTracks.findIndex((candidate) => candidate.id === clip.trackId);
                       const targetTrackIndex = dragging
+                        && clipDrag.mode === "move"
                         ? playlistTracks.findIndex((candidate) => candidate.id === clipDrag.trackId)
                         : sourceTrackIndex;
                       return (
-                        <button
+                        <div
                           key={clip.id}
-                          className={dragging ? "playlist-clip dragging" : "playlist-clip"}
+                          className={dragging
+                            ? `playlist-clip dragging ${clipDrag.mode === "resize" ? "resizing" : "moving"}`
+                            : "playlist-clip"}
                           style={{
                             left: (displayedStartTick / totalTicks) * timelineWidth,
-                            width: Math.max(28, (clip.durationTick / totalTicks) * timelineWidth),
+                            width: Math.max(16, (displayedDurationTick / totalTicks) * timelineWidth),
                             backgroundColor: pattern.color,
-                            transform: dragging
+                            transform: dragging && clipDrag.mode === "move"
                               ? `translateY(${(targetTrackIndex - sourceTrackIndex) * TRACK_ROW_HEIGHT}px)`
                               : undefined,
                           }}
-                          title={`${pattern.name} · 드래그로 이동 · 우클릭으로 삭제`}
-                          onPointerDown={(event) => startClipDrag(event, clip.id)}
-                          onPointerMove={dragClip}
-                          onPointerUp={finishClipDrag}
-                          onPointerCancel={cancelClipDrag}
+                          title={`${pattern.name} · 드래그로 이동 · 오른쪽 끝을 드래그해 길이 조절`}
                           onContextMenu={(event) => {
                             event.preventDefault();
                             if (!clipDragRef.current) removePlaylistClip(clip.id);
                           }}
-                          onDoubleClick={() => {
-                            if (clipDragRef.current?.moved) return;
-                            selectPattern(pattern.id);
-                            setEditorView(editorViewForPattern(pattern));
-                          }}
                         >
-                          <strong>{pattern.name}</strong>
-                          <span>{pattern.notes.length} notes</span>
-                        </button>
+                          <button
+                            className="playlist-clip-content"
+                            onPointerDown={(event) => startClipDrag(event, clip.id, "move")}
+                            onPointerMove={dragClip}
+                            onPointerUp={finishClipDrag}
+                            onPointerCancel={cancelClipDrag}
+                            onDoubleClick={() => {
+                              if (clipDragRef.current?.moved) return;
+                              selectPattern(pattern.id);
+                              setEditorView(editorViewForPattern(pattern));
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                selectPattern(pattern.id);
+                                setEditorView(editorViewForPattern(pattern));
+                              }
+                              if (event.key === "Delete") removePlaylistClip(clip.id);
+                            }}
+                          >
+                            <strong>{pattern.name}</strong>
+                            <span>{pattern.notes.length} notes · {formatClipLength(displayedDurationTick)}</span>
+                          </button>
+                          <button
+                            className="playlist-clip-resize-handle"
+                            aria-label={`${pattern.name} 클립 길이 조절`}
+                            title="드래그하거나 좌우 화살표로 클립 길이 조절"
+                            onPointerDown={(event) => startClipDrag(event, clip.id, "resize")}
+                            onPointerMove={dragClip}
+                            onPointerUp={finishClipDrag}
+                            onPointerCancel={cancelClipDrag}
+                            onClick={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => {
+                              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              const direction = event.key === "ArrowLeft" ? -1 : 1;
+                              resizePlaylistClip(
+                                clip.id,
+                                clip.durationTick + direction * ticksForDivision(playlistSnapDivision),
+                              );
+                            }}
+                          />
+                        </div>
                       );
                     })}
                   </div>

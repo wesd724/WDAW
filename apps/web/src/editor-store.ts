@@ -1,15 +1,27 @@
 import {
+  DEFAULT_MASTER_EFFECTS,
   PROJECT_SCHEMA_VERSION,
   createEmptyProject,
   type ControlChangeEvent,
-  type InstrumentKind,
   type NoteEvent,
   type PatternDocument,
   type PlaylistClip,
   type PlaylistTrack,
   type ProjectDocument,
+  type LimiterSettings,
+  type MasterEffectsSettings,
+  type ReverbSettings,
+  type SynthesisEngine,
+  type SynthEnvelopeSettings,
 } from "@wdaw/daw-model";
+import { defaultSynthEnvelope } from "@wdaw/audio-engine";
 import { create } from "zustand";
+import {
+  DEFAULT_DRUM_VOICE_PITCHES,
+  drumVoiceForPitch,
+  drumVoicePitchesForPattern,
+} from "./drum-voices";
+import { instrumentForId, projectInstrumentDefinitions } from "./instrument-catalog";
 
 export const PPQ = 960;
 export const MAX_BARS = 64;
@@ -21,6 +33,28 @@ let entitySequence = 0;
 export type SelectionMode = "replace" | "add" | "toggle";
 export type SnapDivision = 4 | 8 | 16 | 32;
 export type EditorView = "playlist" | "piano-roll" | "drum-sequencer";
+
+const MAX_PATTERN_EDIT_HISTORY = 100;
+
+interface PatternEditSnapshot {
+  readonly notes: readonly NoteEvent[];
+  readonly sustainEvents: readonly ControlChangeEvent[];
+  readonly selectedNoteIds: readonly string[];
+}
+
+interface PatternEditCommand {
+  readonly patternId: string;
+  readonly before: PatternEditSnapshot;
+  readonly after: PatternEditSnapshot;
+}
+
+interface PatternEditHistory {
+  readonly undo: readonly PatternEditCommand[];
+  readonly redo: readonly PatternEditCommand[];
+  readonly transactionStart?: PatternEditSnapshot;
+}
+
+type PatternEditHistories = Readonly<Record<string, PatternEditHistory | undefined>>;
 
 export function ticksForDivision(division: SnapDivision): number {
   return (PPQ * 4) / division;
@@ -34,6 +68,10 @@ function newId(prefix: string): string {
 function clamp(value: number, min: number, max: number): number {
   const normalized = Number.isFinite(value) ? Math.round(value) : min;
   return Math.max(min, Math.min(max, normalized));
+}
+
+function clampGain(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 1));
 }
 
 function mergeSelection(
@@ -54,8 +92,75 @@ function patternBars(pattern: PatternDocument): number {
   return Math.max(1, Math.ceil(pattern.lengthTick / (PPQ * 4)));
 }
 
+function patternEditSnapshot(
+  state: EditorState,
+  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds">> = {},
+): PatternEditSnapshot {
+  return {
+    notes: change.notes ?? state.notes,
+    sustainEvents: change.sustainEvents ?? state.sustainEvents,
+    selectedNoteIds: change.selectedNoteIds ?? state.selectedNoteIds,
+  };
+}
+
+function patternEventsEqual(left: PatternEditSnapshot, right: PatternEditSnapshot): boolean {
+  if (left.notes.length !== right.notes.length || left.sustainEvents.length !== right.sustainEvents.length) {
+    return false;
+  }
+  const notesEqual = left.notes.every((note, index) => {
+    const candidate = right.notes[index];
+    return candidate !== undefined
+      && note.id === candidate.id
+      && note.startTick === candidate.startTick
+      && note.durationTick === candidate.durationTick
+      && note.pitch === candidate.pitch
+      && note.velocity === candidate.velocity;
+  });
+  if (!notesEqual) return false;
+  return left.sustainEvents.every((event, index) => {
+    const candidate = right.sustainEvents[index];
+    return candidate !== undefined
+      && event.id === candidate.id
+      && event.startTick === candidate.startTick
+      && event.controller === candidate.controller
+      && event.value === candidate.value;
+  });
+}
+
+function patternEditHistory(state: EditorState): PatternEditHistory {
+  return state.patternEditHistories[state.activePatternId] ?? { undo: [], redo: [] };
+}
+
+function recordPatternEdit(
+  state: EditorState,
+  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds">>,
+): Partial<EditorState> {
+  const history = patternEditHistory(state);
+  if (history.transactionStart) return change;
+  const before = patternEditSnapshot(state);
+  const after = patternEditSnapshot(state, change);
+  if (patternEventsEqual(before, after)) return change;
+  const command: PatternEditCommand = { patternId: state.activePatternId, before, after };
+  return {
+    ...change,
+    patternEditHistories: {
+      ...state.patternEditHistories,
+      [state.activePatternId]: {
+        undo: [...history.undo, command].slice(-MAX_PATTERN_EDIT_HISTORY),
+        redo: [],
+      },
+    },
+  };
+}
+
 export function editorViewForPattern(pattern: PatternDocument): EditorView {
   return pattern.instrumentId === "instrument-procedural-drums" ? "drum-sequencer" : "piano-roll";
+}
+
+export function synthEnvelopeForPattern(pattern: PatternDocument): SynthEnvelopeSettings {
+  if (pattern.synthEnvelope) return pattern.synthEnvelope;
+  const instrument = instrumentForId(pattern.instrumentId);
+  return defaultSynthEnvelope(instrument.presetId ?? "soft-piano");
 }
 
 function synchronizeActivePattern(state: EditorState): readonly PatternDocument[] {
@@ -75,6 +180,7 @@ export interface EditorState {
   readonly projectId: string;
   readonly projectName: string;
   readonly patterns: readonly PatternDocument[];
+  readonly masterEffects: MasterEffectsSettings;
   readonly playlistTracks: readonly PlaylistTrack[];
   readonly playlistClips: readonly PlaylistClip[];
   readonly playlistBars: number;
@@ -88,12 +194,13 @@ export interface EditorState {
   readonly isPlaying: boolean;
   readonly bpm: number;
   readonly totalBars: number;
-  readonly snapDivision: SnapDivision;
-  readonly sustainEnabled: boolean;
+  readonly pianoRollSnapDivision: SnapDivision;
+  readonly playlistSnapDivision: SnapDivision;
+  readonly patternEditHistories: PatternEditHistories;
   loadProject: (project: ProjectDocument) => void;
   setProjectName: (name: string) => void;
   setEditorView: (view: EditorView) => void;
-  createPattern: (kind: InstrumentKind) => void;
+  createPattern: (instrumentId: string) => void;
   selectPattern: (patternId: string) => void;
   renamePattern: (patternId: string, name: string) => void;
   deletePattern: (patternId: string) => void;
@@ -103,18 +210,27 @@ export interface EditorState {
   togglePlaylistTrackMute: (trackId: string) => void;
   placeActivePattern: (trackId: string, startTick: number) => void;
   movePlaylistClip: (clipId: string, trackId: string, startTick: number) => void;
+  resizePlaylistClip: (clipId: string, durationTick: number) => void;
   removePlaylistClip: (clipId: string) => void;
   setPlaylistBars: (bars: number) => void;
   addNote: (pitch: number, startTick: number, selectionMode: SelectionMode) => void;
   selectNotes: (noteIds: readonly string[], selectionMode: SelectionMode) => void;
   moveOrCopyNotes: (noteIds: readonly string[], deltaTick: number, deltaPitch: number, copy: boolean) => void;
   resizeNote: (noteId: string, durationTick: number) => void;
-  removeNoteAt: (pitch: number, startTick: number) => void;
+  removeNote: (noteId: string) => void;
   selectAllNotes: () => void;
   deleteSelectedNote: () => void;
   clearAllNotes: () => void;
   setDrumStep: (pitch: number, startTick: number, enabled: boolean) => void;
-  clearDrumVoice: (pitch: number) => void;
+  addDrumVoice: (pitch: number) => void;
+  removeDrumVoice: (pitch: number) => void;
+  setDrumVoiceGain: (pitch: number, gain: number) => void;
+  setPitchGain: (pitch: number, gain: number) => void;
+  setSynthEnvelope: (settings: SynthEnvelopeSettings) => void;
+  setSynthesisEngine: (engine: SynthesisEngine) => void;
+  setPatternReverbSend: (gain: number) => void;
+  setMasterReverb: (settings: ReverbSettings) => void;
+  setMasterLimiter: (settings: LimiterSettings) => void;
   toggleSustainAtTick: (startTick: number) => void;
   removeSustainAtTick: (startTick: number) => void;
   clearSustainEvents: () => void;
@@ -122,8 +238,12 @@ export interface EditorState {
   setInputVelocity: (velocity: number) => void;
   setBpm: (bpm: number) => void;
   setTotalBars: (totalBars: number) => void;
-  setSnapDivision: (snapDivision: SnapDivision) => void;
-  setSustainEnabled: (sustainEnabled: boolean) => void;
+  setPianoRollSnapDivision: (snapDivision: SnapDivision) => void;
+  setPlaylistSnapDivision: (snapDivision: SnapDivision) => void;
+  beginPatternEdit: () => void;
+  endPatternEdit: () => void;
+  undoPatternEdit: () => void;
+  redoPatternEdit: () => void;
   setPlaying: (isPlaying: boolean) => void;
 }
 
@@ -135,11 +255,9 @@ export function editorStateToProject(state: EditorState): ProjectDocument {
     sampleRate: 44_100,
     ppq: PPQ,
     tempoMap: [{ tick: 0, beatsPerMinute: state.bpm }],
-    instruments: [
-      { id: "instrument-soft-keys", name: "소프트 키", kind: "soft-keys" },
-      { id: "instrument-procedural-drums", name: "절차적 드럼", kind: "procedural-drums" },
-    ],
+    instruments: projectInstrumentDefinitions(),
     patterns: synchronizeActivePattern(state),
+    masterEffects: state.masterEffects,
     playlist: {
       lengthTick: state.playlistBars * PPQ * 4,
       tracks: state.playlistTracks,
@@ -153,6 +271,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   projectId: initialProject.id,
   projectName: initialProject.name,
   patterns: initialProject.patterns,
+  masterEffects: initialProject.masterEffects ?? DEFAULT_MASTER_EFFECTS,
   playlistTracks: initialProject.playlist.tracks,
   playlistClips: initialProject.playlist.clips,
   playlistBars: Math.ceil(initialProject.playlist.lengthTick / (PPQ * 4)),
@@ -166,8 +285,9 @@ export const useEditorStore = create<EditorState>((set) => ({
   isPlaying: false,
   bpm: initialProject.tempoMap[0]?.beatsPerMinute ?? 120,
   totalBars: patternBars(initialProject.patterns[0]!),
-  snapDivision: 8,
-  sustainEnabled: false,
+  pianoRollSnapDivision: 8,
+  playlistSnapDivision: 8,
+  patternEditHistories: {},
 
   loadProject: (project) => set((state) => {
     const activePattern = project.patterns.find((pattern) => pattern.id === state.activePatternId)
@@ -177,6 +297,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       projectId: project.id,
       projectName: project.name,
       patterns: project.patterns,
+      masterEffects: project.masterEffects ?? DEFAULT_MASTER_EFFECTS,
       playlistTracks: project.playlist.tracks,
       playlistClips: project.playlist.clips,
       playlistBars: Math.max(1, Math.ceil(project.playlist.lengthTick / (PPQ * 4))),
@@ -187,6 +308,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       bpm: project.tempoMap[0]?.beatsPerMinute ?? 120,
       totalBars: patternBars(activePattern),
       isPlaying: false,
+      patternEditHistories: {},
       editorView: state.editorView === "playlist" ? "playlist" : editorViewForPattern(activePattern),
     };
   }),
@@ -195,15 +317,23 @@ export const useEditorStore = create<EditorState>((set) => ({
     editorView,
     ...(editorView === "playlist" ? { patterns: synchronizeActivePattern(state) } : {}),
   })),
-  createPattern: (kind) => set((state) => {
+  createPattern: (instrumentId) => set((state) => {
     const patterns = synchronizeActivePattern(state);
-    const isDrumPattern = kind === "procedural-drums";
+    const instrument = instrumentForId(instrumentId);
+    const isDrumPattern = instrument.kind === "procedural-drums";
     const pattern: PatternDocument = {
       id: newId("pattern"),
-      name: isDrumPattern ? `드럼 패턴 ${patterns.length + 1}` : `건반 패턴 ${patterns.length + 1}`,
+      name: `${instrument.name} 패턴 ${patterns.length + 1}`,
       color: ["#c6a0f6", "#89b4fa", "#8bd5ca", "#f9e2af", "#f38ba8"][patterns.length % 5]!,
-      instrumentId: isDrumPattern ? "instrument-procedural-drums" : "instrument-soft-keys",
+      instrumentId: instrument.id,
       lengthTick: PPQ * 4,
+      reverbSend: isDrumPattern ? 0.08 : 0.12,
+      ...(isDrumPattern
+        ? { drumVoicePitches: [...DEFAULT_DRUM_VOICE_PITCHES] }
+        : {
+            synthEnvelope: defaultSynthEnvelope(instrument.presetId ?? "soft-piano"),
+            synthesisEngine: "reference" as const,
+          }),
       notes: [],
       controlChanges: [],
     };
@@ -241,8 +371,12 @@ export const useEditorStore = create<EditorState>((set) => ({
     if (state.patterns.length <= 1) return {};
     const patterns = synchronizeActivePattern(state).filter((pattern) => pattern.id !== patternId);
     const next = patternId === state.activePatternId ? patterns[0]! : undefined;
+    const patternEditHistories = Object.fromEntries(
+      Object.entries(state.patternEditHistories).filter(([candidateId]) => candidateId !== patternId),
+    ) as PatternEditHistories;
     return {
       patterns,
+      patternEditHistories,
       playlistClips: state.playlistClips.filter((clip) => clip.patternId !== patternId),
       ...(next ? {
         activePatternId: next.id,
@@ -303,6 +437,28 @@ export const useEditorStore = create<EditorState>((set) => ({
         : candidate),
     };
   }),
+  resizePlaylistClip: (clipId, durationTick) => set((state) => {
+    const patterns = synchronizeActivePattern(state);
+    const clip = state.playlistClips.find((candidate) => candidate.id === clipId);
+    if (!clip) return {};
+    const pattern = patterns.find((candidate) => candidate.id === clip.patternId);
+    if (!pattern) return {};
+    const snapTick = ticksForDivision(state.playlistSnapDivision);
+    const maximumDuration = Math.min(
+      pattern.lengthTick,
+      state.playlistBars * PPQ * 4 - clip.startTick,
+    );
+    const safeDuration = Math.max(
+      snapTick,
+      Math.min(maximumDuration, Math.round(durationTick / snapTick) * snapTick),
+    );
+    return {
+      patterns,
+      playlistClips: state.playlistClips.map((candidate) => candidate.id === clipId
+        ? { ...candidate, durationTick: safeDuration }
+        : candidate),
+    };
+  }),
   removePlaylistClip: (clipId) => set((state) => ({
     playlistClips: state.playlistClips.filter((clip) => clip.id !== clipId),
   })),
@@ -319,13 +475,15 @@ export const useEditorStore = create<EditorState>((set) => ({
     const note: NoteEvent = {
       id: newId("note"),
       startTick,
-      durationTick: ticksForDivision(state.snapDivision),
+      durationTick: ticksForDivision(state.pianoRollSnapDivision),
       pitch: clamp(pitch, MIN_PITCH, MAX_PITCH),
       velocity: state.inputVelocity,
     };
     return {
-      notes: [...state.notes, note],
-      selectedNoteIds: mergeSelection(state.selectedNoteIds, [note.id], selectionMode),
+      ...recordPatternEdit(state, {
+        notes: [...state.notes, note],
+        selectedNoteIds: mergeSelection(state.selectedNoteIds, [note.id], selectionMode),
+      }),
       inputPitch: note.pitch,
     };
   }),
@@ -357,46 +515,58 @@ export const useEditorStore = create<EditorState>((set) => ({
         startTick: note.startTick + safeDeltaTick,
         pitch: note.pitch + safeDeltaPitch,
       }));
-      return { notes: [...state.notes, ...copies], selectedNoteIds: copies.map((note) => note.id) };
+      return recordPatternEdit(state, {
+        notes: [...state.notes, ...copies],
+        selectedNoteIds: copies.map((note) => note.id),
+      });
     }
-    return {
+    return recordPatternEdit(state, {
       notes: state.notes.map((note) => idSet.has(note.id)
         ? { ...note, startTick: note.startTick + safeDeltaTick, pitch: note.pitch + safeDeltaPitch }
         : note),
       selectedNoteIds: [...noteIds],
-    };
+    });
   }),
   resizeNote: (noteId, durationTick) => set((state) => {
     const note = state.notes.find((candidate) => candidate.id === noteId);
     if (!note) return {};
-    const snapTicks = ticksForDivision(state.snapDivision);
+    const snapTicks = ticksForDivision(state.pianoRollSnapDivision);
     const safeDuration = Math.max(
       snapTicks,
       Math.min(state.totalBars * PPQ * 4 - note.startTick, Math.round(durationTick / snapTicks) * snapTicks),
     );
-    return { notes: state.notes.map((candidate) => candidate.id === noteId ? { ...candidate, durationTick: safeDuration } : candidate) };
+    if (safeDuration === note.durationTick) return {};
+    return recordPatternEdit(state, {
+      notes: state.notes.map((candidate) => candidate.id === noteId
+        ? { ...candidate, durationTick: safeDuration }
+        : candidate),
+    });
   }),
-  removeNoteAt: (pitch, startTick) => set((state) => {
-    const removed = state.notes.find((note) => note.pitch === pitch && note.startTick === startTick);
-    return {
-      notes: state.notes.filter((note) => note !== removed),
-      selectedNoteIds: removed ? state.selectedNoteIds.filter((id) => id !== removed.id) : state.selectedNoteIds,
-    };
+  removeNote: (noteId) => set((state) => {
+    if (!state.notes.some((note) => note.id === noteId)) return {};
+    return recordPatternEdit(state, {
+      notes: state.notes.filter((note) => note.id !== noteId),
+      selectedNoteIds: state.selectedNoteIds.filter((id) => id !== noteId),
+    });
   }),
   selectAllNotes: () => set((state) => ({ selectedNoteIds: state.notes.map((note) => note.id) })),
-  deleteSelectedNote: () => set((state) => ({
-    notes: state.notes.filter((note) => !state.selectedNoteIds.includes(note.id)),
-    selectedNoteIds: [],
-  })),
-  clearAllNotes: () => set({ notes: [], selectedNoteIds: [] }),
+  deleteSelectedNote: () => set((state) => state.selectedNoteIds.length === 0
+    ? {}
+    : recordPatternEdit(state, {
+        notes: state.notes.filter((note) => !state.selectedNoteIds.includes(note.id)),
+        selectedNoteIds: [],
+      })),
+  clearAllNotes: () => set((state) => state.notes.length === 0
+    ? {}
+    : recordPatternEdit(state, { notes: [], selectedNoteIds: [] })),
   setDrumStep: (pitch, startTick, enabled) => set((state) => {
     const existing = state.notes.find((note) => note.pitch === pitch && note.startTick === startTick);
     if (!enabled) {
       return existing
-        ? {
+        ? recordPatternEdit(state, {
             notes: state.notes.filter((note) => note.id !== existing.id),
             selectedNoteIds: state.selectedNoteIds.filter((id) => id !== existing.id),
-          }
+          })
         : {};
     }
     if (existing) return {};
@@ -407,18 +577,78 @@ export const useEditorStore = create<EditorState>((set) => ({
       pitch,
       velocity: state.inputVelocity,
     };
-    return { notes: [...state.notes, note] };
+    return recordPatternEdit(state, { notes: [...state.notes, note] });
   }),
-  clearDrumVoice: (pitch) => set((state) => {
-    const removedIds = new Set(state.notes.filter((note) => note.pitch === pitch).map((note) => note.id));
+  addDrumVoice: (pitch) => set((state) => {
+    if (!drumVoiceForPitch(pitch)) return {};
+    const patterns = synchronizeActivePattern(state);
+    const activePattern = patterns.find((pattern) => pattern.id === state.activePatternId);
+    if (!activePattern || activePattern.instrumentId !== "instrument-procedural-drums") return {};
+    const currentPitches = drumVoicePitchesForPattern(activePattern);
+    if (currentPitches.includes(pitch)) return {};
     return {
-      notes: state.notes.filter((note) => note.pitch !== pitch),
+      patterns: patterns.map((pattern) => pattern.id === state.activePatternId
+        ? { ...pattern, drumVoicePitches: [...currentPitches, pitch] }
+        : pattern),
+    };
+  }),
+  removeDrumVoice: (pitch) => set((state) => {
+    const removedIds = new Set(state.notes.filter((note) => note.pitch === pitch).map((note) => note.id));
+    const notes = state.notes.filter((note) => note.pitch !== pitch);
+    const patterns = synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? {
+          ...pattern,
+          drumVoicePitches: drumVoicePitchesForPattern(pattern).filter((candidate) => candidate !== pitch),
+          drumVoiceGains: Object.fromEntries(
+            Object.entries(pattern.drumVoiceGains ?? {}).filter(([key]) => key !== String(pitch)),
+          ),
+          notes,
+        }
+      : pattern);
+    return {
+      patterns,
+      notes,
       selectedNoteIds: state.selectedNoteIds.filter((id) => !removedIds.has(id)),
     };
   }),
+  setDrumVoiceGain: (pitch, gain) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, drumVoiceGains: { ...pattern.drumVoiceGains, [pitch]: clampGain(gain) } }
+      : pattern),
+  })),
+  setPitchGain: (pitch, gain) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, pitchGains: { ...pattern.pitchGains, [pitch]: clampGain(gain) } }
+      : pattern),
+  })),
+  setSynthEnvelope: (synthEnvelope) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, synthEnvelope }
+      : pattern),
+  })),
+  setSynthesisEngine: (synthesisEngine) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, synthesisEngine }
+      : pattern),
+  })),
+  setPatternReverbSend: (reverbSend) => set((state) => ({
+    patterns: synchronizeActivePattern(state).map((pattern) => pattern.id === state.activePatternId
+      ? { ...pattern, reverbSend: clampGain(reverbSend) }
+      : pattern),
+  })),
+  setMasterReverb: (reverb) => set((state) => ({
+    masterEffects: { ...state.masterEffects, reverb },
+  })),
+  setMasterLimiter: (limiter) => set((state) => ({
+    masterEffects: { ...state.masterEffects, limiter },
+  })),
   toggleSustainAtTick: (startTick) => set((state) => {
     const existing = state.sustainEvents.find((event) => event.startTick === startTick);
-    if (existing) return { sustainEvents: state.sustainEvents.filter((event) => event.id !== existing.id) };
+    if (existing) {
+      return recordPatternEdit(state, {
+        sustainEvents: state.sustainEvents.filter((event) => event.id !== existing.id),
+      });
+    }
     const previousState = [...state.sustainEvents]
       .filter((event) => event.startTick < startTick)
       .sort((left, right) => right.startTick - left.startTick)[0]?.value ?? 0;
@@ -428,18 +658,26 @@ export const useEditorStore = create<EditorState>((set) => ({
       controller: 64,
       value: previousState >= 64 ? 0 : 127,
     };
-    return { sustainEvents: [...state.sustainEvents, event].sort((left, right) => left.startTick - right.startTick) };
+    return recordPatternEdit(state, {
+      sustainEvents: [...state.sustainEvents, event].sort((left, right) => left.startTick - right.startTick),
+    });
   }),
-  removeSustainAtTick: (startTick) => set((state) => ({
-    sustainEvents: state.sustainEvents.filter((event) => event.startTick !== startTick),
-  })),
-  clearSustainEvents: () => set({ sustainEvents: [] }),
+  removeSustainAtTick: (startTick) => set((state) => {
+    if (!state.sustainEvents.some((event) => event.startTick === startTick)) return {};
+    return recordPatternEdit(state, {
+      sustainEvents: state.sustainEvents.filter((event) => event.startTick !== startTick),
+    });
+  }),
+  clearSustainEvents: () => set((state) => state.sustainEvents.length === 0
+    ? {}
+    : recordPatternEdit(state, { sustainEvents: [] })),
   setInputPitch: (pitch) => set((state) => {
-    const inputPitch = clamp(pitch, MIN_PITCH, MAX_PITCH);
+    const inputPitch = clamp(Math.round(pitch), MIN_PITCH, MAX_PITCH);
     const selectedNoteId = state.selectedNoteIds.length === 1 ? state.selectedNoteIds[0] : undefined;
+    const notes = state.notes.map((note) => note.id === selectedNoteId ? { ...note, pitch: inputPitch } : note);
     return {
       inputPitch,
-      notes: state.notes.map((note) => note.id === selectedNoteId ? { ...note, pitch: inputPitch } : note),
+      ...recordPatternEdit(state, { notes }),
     };
   }),
   setInputVelocity: (velocity) => set((state) => {
@@ -458,7 +696,86 @@ export const useEditorStore = create<EditorState>((set) => ({
     const minimumBars = Math.max(1, Math.ceil(latestTick / (PPQ * 4)));
     return { totalBars: Math.max(minimumBars, clamp(totalBars, 1, MAX_BARS)) };
   }),
-  setSnapDivision: (snapDivision) => set({ snapDivision }),
-  setSustainEnabled: (sustainEnabled) => set({ sustainEnabled }),
+  setPianoRollSnapDivision: (pianoRollSnapDivision) => set({ pianoRollSnapDivision }),
+  setPlaylistSnapDivision: (playlistSnapDivision) => set({ playlistSnapDivision }),
+  beginPatternEdit: () => set((state) => {
+    const history = patternEditHistory(state);
+    if (history.transactionStart) return {};
+    return {
+      patternEditHistories: {
+        ...state.patternEditHistories,
+        [state.activePatternId]: {
+          ...history,
+          transactionStart: patternEditSnapshot(state),
+        },
+      },
+    };
+  }),
+  endPatternEdit: () => set((state) => {
+    const history = patternEditHistory(state);
+    if (!history.transactionStart) return {};
+    const after = patternEditSnapshot(state);
+    const changed = !patternEventsEqual(history.transactionStart, after);
+    const settledHistory: PatternEditHistory = changed
+      ? {
+          undo: [...history.undo, {
+            patternId: state.activePatternId,
+            before: history.transactionStart,
+            after,
+          }].slice(-MAX_PATTERN_EDIT_HISTORY),
+          redo: [],
+        }
+      : { undo: history.undo, redo: history.redo };
+    return {
+      patternEditHistories: {
+        ...state.patternEditHistories,
+        [state.activePatternId]: settledHistory,
+      },
+    };
+  }),
+  undoPatternEdit: () => set((state) => {
+    const history = patternEditHistory(state);
+    if (history.transactionStart || history.undo.length === 0) return {};
+    const command = history.undo[history.undo.length - 1];
+    if (!command || command.patternId !== state.activePatternId) return {};
+    const selectedNote = command.before.selectedNoteIds.length === 1
+      ? command.before.notes.find((note) => note.id === command.before.selectedNoteIds[0])
+      : undefined;
+    return {
+      notes: command.before.notes,
+      sustainEvents: command.before.sustainEvents,
+      selectedNoteIds: command.before.selectedNoteIds,
+      ...(selectedNote ? { inputPitch: selectedNote.pitch, inputVelocity: selectedNote.velocity } : {}),
+      patternEditHistories: {
+        ...state.patternEditHistories,
+        [state.activePatternId]: {
+          undo: history.undo.slice(0, -1),
+          redo: [...history.redo, command],
+        },
+      },
+    };
+  }),
+  redoPatternEdit: () => set((state) => {
+    const history = patternEditHistory(state);
+    if (history.transactionStart || history.redo.length === 0) return {};
+    const command = history.redo[history.redo.length - 1];
+    if (!command || command.patternId !== state.activePatternId) return {};
+    const selectedNote = command.after.selectedNoteIds.length === 1
+      ? command.after.notes.find((note) => note.id === command.after.selectedNoteIds[0])
+      : undefined;
+    return {
+      notes: command.after.notes,
+      sustainEvents: command.after.sustainEvents,
+      selectedNoteIds: command.after.selectedNoteIds,
+      ...(selectedNote ? { inputPitch: selectedNote.pitch, inputVelocity: selectedNote.velocity } : {}),
+      patternEditHistories: {
+        ...state.patternEditHistories,
+        [state.activePatternId]: {
+          undo: [...history.undo, command].slice(-MAX_PATTERN_EDIT_HISTORY),
+          redo: history.redo.slice(0, -1),
+        },
+      },
+    };
+  }),
   setPlaying: (isPlaying) => set({ isPlaying }),
 }));

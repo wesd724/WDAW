@@ -84,7 +84,7 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
     sustainEvents,
     selectedNoteIds,
     totalBars,
-    snapDivision,
+    pianoRollSnapDivision,
     inputVelocity,
     addNote,
     selectNotes,
@@ -92,22 +92,24 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
     resizeNote,
     toggleSustainAtTick,
     removeSustainAtTick,
-    removeNoteAt,
+    removeNote,
     selectAllNotes,
     deleteSelectedNote,
+    beginPatternEdit,
+    endPatternEdit,
   } = useEditorStore();
   const totalTicks = totalBars * PPQ * 4;
   const canvasWidth = KEYBOARD_WIDTH + (totalTicks / PPQ) * BEAT_WIDTH;
   const view = useMemo<PianoRollView>(() => ({
     ppq: PPQ,
     totalTicks,
-    subdivision: snapDivision / 4,
+    subdivision: pianoRollSnapDivision / 4,
     minPitch: MIN_PITCH,
     maxPitch: MAX_PITCH,
     notes,
     selectedNoteIds,
     ...(activePitch !== undefined ? { activePitch } : {}),
-  }), [activePitch, notes, selectedNoteIds, snapDivision, totalTicks]);
+  }), [activePitch, notes, pianoRollSnapDivision, selectedNoteIds, totalTicks]);
 
   useEffect(() => {
     const scrollArea = scrollRef.current;
@@ -186,6 +188,7 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
           }
           const note = pianoRollNoteAtPoint(point.x, point.y, canvasWidth, CANVAS_HEIGHT, view);
           const selectionMode = selectionModeFromEvent(event);
+          beginPatternEdit();
           if (note) {
             const rect = pianoRollNoteRect(note, canvasWidth, CANVAS_HEIGHT, view);
             if (Math.abs(point.x - rect.right) <= 7) {
@@ -253,18 +256,20 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
 
           setSelectionRect(undefined);
           gestureRef.current = undefined;
+          endPatternEdit();
           event.currentTarget.style.cursor = "crosshair";
           event.currentTarget.releasePointerCapture(event.pointerId);
         }}
         onPointerCancel={() => {
           setSelectionRect(undefined);
           gestureRef.current = undefined;
+          endPatternEdit();
         }}
         onContextMenu={(event) => {
           event.preventDefault();
           const point = pointFromEvent(event);
-          const cell = pianoRollCellAtPoint(point.x, point.y, canvasWidth, CANVAS_HEIGHT, view);
-          if (cell) removeNoteAt(cell.pitch, cell.startTick);
+          const note = pianoRollNoteAtPoint(point.x, point.y, canvasWidth, CANVAS_HEIGHT, view);
+          if (note) removeNote(note.id);
         }}
         onKeyDown={(event) => {
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
@@ -283,7 +288,7 @@ export function PianoRollCanvas({ previewNote }: PianoRollCanvasProps) {
         canvasWidth={canvasWidth}
         ppq={PPQ}
         totalTicks={totalTicks}
-        subdivision={snapDivision / 4}
+        subdivision={pianoRollSnapDivision / 4}
         events={sustainEvents}
         scrollRef={sustainScrollRef}
         onToggle={toggleSustainAtTick}

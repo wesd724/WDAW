@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import type { DrumSound } from "@wdaw/audio-engine";
-import { DRUM_VOICES } from "./drum-voices";
+import {
+  DRUM_VOICES,
+  DRUM_VOICE_CATEGORIES,
+  drumVoiceForPitch,
+  drumVoicePitchesForPattern,
+} from "./drum-voices";
 import { MAX_BARS, PPQ, useEditorStore } from "./editor-store";
 
 const STEPS_PER_BAR = 16;
@@ -13,33 +18,60 @@ interface PaintState {
 }
 
 interface DrumSequencerProps {
-  readonly onPreview: (sound: DrumSound, label: string) => void;
+  readonly canDeletePattern: boolean;
+  readonly onDeletePattern: () => void;
+  readonly onPreview: (sound: DrumSound, label: string, pitch: number) => void;
 }
 
-export function DrumSequencer({ onPreview }: DrumSequencerProps) {
+export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: DrumSequencerProps) {
   const {
+    patterns,
+    activePatternId,
     notes,
     totalBars,
     inputVelocity,
     setTotalBars,
     setDrumStep,
-    clearDrumVoice,
+    addDrumVoice,
+    removeDrumVoice,
+    setDrumVoiceGain,
     clearAllNotes,
+    beginPatternEdit,
+    endPatternEdit,
   } = useEditorStore();
   const [barsDraft, setBarsDraft] = useState(String(totalBars));
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const [voiceQuery, setVoiceQuery] = useState("");
   const paintState = useRef<PaintState | undefined>(undefined);
   const totalSteps = totalBars * STEPS_PER_BAR;
+  const activePattern = patterns.find((pattern) => pattern.id === activePatternId);
+  const activeVoicePitches = activePattern ? drumVoicePitchesForPattern(activePattern) : [];
+  const activeVoices = activeVoicePitches.flatMap((pitch) => {
+    const voice = drumVoiceForPitch(pitch);
+    return voice ? [voice] : [];
+  });
+  const normalizedQuery = voiceQuery.trim().toLocaleLowerCase("ko-KR");
+  const availableVoices = DRUM_VOICES.filter((voice) =>
+    !activeVoicePitches.includes(voice.pitch)
+    && (normalizedQuery === ""
+      || voice.label.toLocaleLowerCase("ko-KR").includes(normalizedQuery)
+      || voice.sound.includes(normalizedQuery)
+      || String(voice.pitch).includes(normalizedQuery)));
 
   useEffect(() => setBarsDraft(String(totalBars)), [totalBars]);
   useEffect(() => {
-    const finishPainting = () => { paintState.current = undefined; };
+    const finishPainting = () => {
+      if (!paintState.current) return;
+      paintState.current = undefined;
+      endPatternEdit();
+    };
     window.addEventListener("pointerup", finishPainting);
     window.addEventListener("pointercancel", finishPainting);
     return () => {
       window.removeEventListener("pointerup", finishPainting);
       window.removeEventListener("pointercancel", finishPainting);
     };
-  }, []);
+  }, [endPatternEdit]);
 
   const hasHit = (pitch: number, startTick: number) => notes.some(
     (note) => note.pitch === pitch && note.startTick === startTick,
@@ -48,7 +80,7 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
   const applyStep = (pitch: number, stepIndex: number, enabled: boolean, sound: DrumSound, label: string) => {
     const startTick = stepIndex * STEP_TICK;
     setDrumStep(pitch, startTick, enabled);
-    if (enabled) onPreview(sound, label);
+    if (enabled) onPreview(sound, label, pitch);
   };
 
   const beginPainting = (
@@ -62,6 +94,7 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
     event.preventDefault();
     const key = `${pitch}:${stepIndex}`;
     const enabled = !hasHit(pitch, stepIndex * STEP_TICK);
+    beginPatternEdit();
     paintState.current = { enabled, visited: new Set([key]) };
     applyStep(pitch, stepIndex, enabled, sound, label);
   };
@@ -110,6 +143,14 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
           </label>
           <span>{notes.length}개 히트</span>
           <button
+            className="add-drum-voice"
+            aria-expanded={voicePickerOpen}
+            aria-controls="drum-voice-picker"
+            onClick={() => setVoicePickerOpen((open) => !open)}
+          >
+            ＋ 사운드
+          </button>
+          <button
             disabled={notes.length === 0}
             onClick={() => {
               if (window.confirm(`현재 드럼 패턴의 히트 ${notes.length}개를 모두 지울까요?`)) clearAllNotes();
@@ -117,8 +158,59 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
           >
             모두 지우기
           </button>
+          <button disabled={!canDeletePattern} onClick={onDeletePattern}>패턴 삭제</button>
         </div>
       </header>
+      {voicePickerOpen && (
+        <section className="drum-voice-picker" id="drum-voice-picker" aria-label="드럼 사운드 추가">
+          <header>
+            <div>
+              <strong>드럼 사운드 추가</strong>
+              <span>General MIDI 35–81 · 녹음 샘플 없는 절차적 합성</span>
+            </div>
+            <button aria-label="사운드 목록 닫기" onClick={() => setVoicePickerOpen(false)}>×</button>
+          </header>
+          <input
+            autoFocus
+            type="search"
+            value={voiceQuery}
+            placeholder="이름, 영문 식별자 또는 MIDI 번호 검색"
+            aria-label="드럼 사운드 검색"
+            onChange={(event) => setVoiceQuery(event.currentTarget.value)}
+          />
+          <div className="drum-voice-picker-list">
+            {DRUM_VOICE_CATEGORIES.map((category) => {
+              const voices = availableVoices.filter((voice) => voice.category === category);
+              if (voices.length === 0) return null;
+              return (
+                <section key={category}>
+                  <h3>{category}</h3>
+                  <div>
+                    {voices.map((voice) => (
+                      <button
+                        key={voice.pitch}
+                        style={{ "--voice-color": voice.color } as CSSProperties}
+                        onClick={() => {
+                          addDrumVoice(voice.pitch);
+                          onPreview(voice.sound, voice.label, voice.pitch);
+                        }}
+                      >
+                        <span className="drum-channel-light" />
+                        <strong>{voice.label}</strong>
+                        <small>MIDI {voice.pitch}</small>
+                        <b>＋</b>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+            {availableVoices.length === 0 && (
+              <p>검색 결과가 없거나 모든 사운드가 이미 패턴에 추가되어 있습니다.</p>
+            )}
+          </div>
+        </section>
+      )}
       <div className="drum-sequencer-scroll">
         <div className="drum-sequencer-grid" style={{ minWidth: 224 + totalSteps * STEP_WIDTH }}>
           <div className="drum-ruler-row">
@@ -133,19 +225,33 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
                 </span>
               ))}
             </div>
-            <div className="drum-row-action-heading">초기화</div>
+            <div className="drum-row-action-heading">삭제</div>
           </div>
-          {DRUM_VOICES.map((voice) => (
+          {activeVoices.map((voice) => (
             <div
               className="drum-channel-row"
               key={voice.sound}
               style={{ "--voice-color": voice.color } as CSSProperties}
             >
-              <button className="drum-channel-name" onClick={() => onPreview(voice.sound, voice.label)}>
-                <span className="drum-channel-light" />
-                <strong>{voice.label}</strong>
-                <small>MIDI {voice.pitch}</small>
-              </button>
+              <div className="drum-channel-controls">
+                <button className="drum-channel-name" onClick={() => onPreview(voice.sound, voice.label, voice.pitch)}>
+                  <span className="drum-channel-light" />
+                  <strong title={voice.label}>{voice.label}</strong>
+                  <small>MIDI {voice.pitch}</small>
+                </button>
+                <label title={`${voice.label} 채널 볼륨`}>
+                  <span>VOL</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={Math.round((activePattern?.drumVoiceGains?.[String(voice.pitch)] ?? 1) * 100)}
+                    aria-label={`${voice.label} 채널 볼륨`}
+                    onChange={(event) => setDrumVoiceGain(voice.pitch, event.currentTarget.valueAsNumber / 100)}
+                  />
+                  <output>{Math.round((activePattern?.drumVoiceGains?.[String(voice.pitch)] ?? 1) * 100)}</output>
+                </label>
+              </div>
               <div className="drum-step-row" style={{ gridTemplateColumns: `repeat(${totalSteps}, ${STEP_WIDTH}px)` }}>
                 {Array.from({ length: totalSteps }, (_, stepIndex) => {
                   const active = hasHit(voice.pitch, stepIndex * STEP_TICK);
@@ -171,14 +277,24 @@ export function DrumSequencer({ onPreview }: DrumSequencerProps) {
               </div>
               <button
                 className="clear-drum-row"
-                disabled={!notes.some((note) => note.pitch === voice.pitch)}
-                title={`${voice.label} 스텝 모두 지우기`}
-                onClick={() => clearDrumVoice(voice.pitch)}
+                title={`${voice.label} 채널과 히트 삭제`}
+                onClick={() => {
+                  const hitCount = notes.filter((note) => note.pitch === voice.pitch).length;
+                  const message = hitCount > 0
+                    ? `${voice.label} 채널과 입력된 히트 ${hitCount}개를 삭제할까요?`
+                    : `${voice.label} 채널을 삭제할까요?`;
+                  if (window.confirm(message)) removeDrumVoice(voice.pitch);
+                }}
               >
                 ×
               </button>
             </div>
           ))}
+          {activeVoices.length === 0 && (
+            <div className="empty-drum-channels">
+              표시할 드럼 채널이 없습니다. 상단의 `＋ 사운드`에서 채널을 추가하세요.
+            </div>
+          )}
           <p className="drum-sequencer-help">
             스텝을 추가할 때 현재 Velocity {inputVelocity}이 적용됩니다. 패턴은 왼쪽 목록에서 선택한 뒤 플레이리스트에 배치할 수 있습니다.
           </p>

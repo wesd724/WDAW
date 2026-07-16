@@ -289,6 +289,25 @@ export function drawPianoRoll(
     const selected = view.selectedNoteIds.includes(note.id);
     context.fillStyle = selected ? "#f9e2af" : "#8bd5ca";
     context.fillRect(x, y, noteWidth, noteHeight);
+    const pitchClass = ((note.pitch % 12) + 12) % 12;
+    const pitchClassName = noteNames[pitchClass]!;
+    const fullPitchName = `${pitchClassName}${Math.floor(note.pitch / 12) - 1}`;
+    context.save();
+    context.beginPath();
+    context.rect(x + 1, y + 1, Math.max(0, noteWidth - 2), Math.max(0, noteHeight - 4));
+    context.clip();
+    context.font = "700 9px system-ui";
+    context.textBaseline = "middle";
+    context.fillStyle = selected ? "#594719" : "#153f3b";
+    const fullNameWidth = context.measureText(fullPitchName).width;
+    const pitchClassWidth = context.measureText(pitchClassName).width;
+    const availableTextWidth = Math.max(0, noteWidth - (selected ? 8 : 5));
+    if (availableTextWidth >= fullNameWidth) {
+      context.fillText(fullPitchName, x + 3, y + (noteHeight - 2) / 2);
+    } else if (availableTextWidth >= pitchClassWidth) {
+      context.fillText(pitchClassName, x + 3, y + (noteHeight - 2) / 2);
+    }
+    context.restore();
     context.fillStyle = selected ? "#8b6f35" : "#3a706b";
     context.fillRect(x, y + noteHeight - 2, noteWidth * (note.velocity / 127), 2);
     if (selected) {

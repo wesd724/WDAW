@@ -19,6 +19,7 @@ export interface PlayableNote {
   readonly durationTick: number;
   readonly pitch: number;
   readonly velocity: number;
+  readonly gain?: number;
 }
 
 export interface PlayableControlChange {
