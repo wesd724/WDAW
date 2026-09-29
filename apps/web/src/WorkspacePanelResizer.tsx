@@ -27,7 +27,7 @@ interface WorkspacePanelLimit {
 const PANEL_SIZE_STORAGE_KEY = "wdaw:workspace-panel-sizes";
 
 const PANEL_LIMITS: Record<WorkspacePanelSide, WorkspacePanelLimit> = {
-  browser: { defaultWidth: 190, minWidth: 150, maxWidth: 420 },
+  browser: { defaultWidth: 232, minWidth: 150, maxWidth: 420 },
   inspector: { defaultWidth: 230, minWidth: 190, maxWidth: 480 },
 };
 
@@ -59,7 +59,7 @@ function readPanelSizes(): WorkspacePanelSizes {
   }
 }
 
-function fitPanelSizes(sizes: WorkspacePanelSizes, workspaceWidth: number): WorkspacePanelSizes {
+function fitPanelSizes(sizes: WorkspacePanelSizes, workspaceWidth: number, inspectorOpen: boolean): WorkspacePanelSizes {
   let browserWidth = clamp(
     sizes.browserWidth,
     PANEL_LIMITS.browser.minWidth,
@@ -70,6 +70,13 @@ function fitPanelSizes(sizes: WorkspacePanelSizes, workspaceWidth: number): Work
     PANEL_LIMITS.inspector.minWidth,
     PANEL_LIMITS.inspector.maxWidth,
   );
+  if (!inspectorOpen) {
+    const maximumBrowserWidth = workspaceWidth - MIN_WORKSPACE_EDITOR_WIDTH - WORKSPACE_RESIZE_HANDLE_WIDTH;
+    return {
+      browserWidth: clamp(browserWidth, PANEL_LIMITS.browser.minWidth, Math.min(PANEL_LIMITS.browser.maxWidth, maximumBrowserWidth)),
+      inspectorWidth,
+    };
+  }
   const minimumPanelWidth = PANEL_LIMITS.browser.minWidth + PANEL_LIMITS.inspector.minWidth;
   const availablePanelWidth = Math.max(
     minimumPanelWidth,
@@ -87,12 +94,13 @@ function maximumPanelWidth(
   side: WorkspacePanelSide,
   sizes: WorkspacePanelSizes,
   workspaceWidth: number,
+  inspectorOpen: boolean,
 ): number {
   const limits = PANEL_LIMITS[side];
-  const oppositeWidth = side === "browser" ? sizes.inspectorWidth : sizes.browserWidth;
+  const oppositeWidth = side === "browser" && !inspectorOpen ? 0 : side === "browser" ? sizes.inspectorWidth : sizes.browserWidth;
   const availableWidth = workspaceWidth
     - MIN_WORKSPACE_EDITOR_WIDTH
-    - WORKSPACE_RESIZE_HANDLE_WIDTH * 2
+    - WORKSPACE_RESIZE_HANDLE_WIDTH * (side === "browser" && !inspectorOpen ? 1 : 2)
     - oppositeWidth;
   return clamp(availableWidth, limits.minWidth, limits.maxWidth);
 }
@@ -103,15 +111,15 @@ function currentWorkspaceWidth(workspaceRef: RefObject<HTMLElement | null>): num
   return 1280;
 }
 
-export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | null>) {
+export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | null>, inspectorOpen: boolean) {
   const [sizes, setSizes] = useState<WorkspacePanelSizes>(readPanelSizes);
 
   const resizePanel = useCallback((side: WorkspacePanelSide, requestedWidth: number) => {
     setSizes((current) => {
       const workspaceWidth = currentWorkspaceWidth(workspaceRef);
-      const fitted = fitPanelSizes(current, workspaceWidth);
+      const fitted = fitPanelSizes(current, workspaceWidth, inspectorOpen);
       const limits = PANEL_LIMITS[side];
-      const maximumWidth = maximumPanelWidth(side, fitted, workspaceWidth);
+      const maximumWidth = maximumPanelWidth(side, fitted, workspaceWidth, inspectorOpen);
       const next = side === "browser"
         ? { ...fitted, browserWidth: clamp(requestedWidth, limits.minWidth, maximumWidth) }
         : { ...fitted, inspectorWidth: clamp(requestedWidth, limits.minWidth, maximumWidth) };
@@ -119,7 +127,7 @@ export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | nul
         ? current
         : next;
     });
-  }, [workspaceRef]);
+  }, [workspaceRef, inspectorOpen]);
 
   const resetPanel = useCallback((side: WorkspacePanelSide) => {
     resizePanel(side, PANEL_LIMITS[side].defaultWidth);
@@ -128,7 +136,7 @@ export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | nul
   useEffect(() => {
     const fitToWorkspace = () => {
       setSizes((current) => {
-        const next = fitPanelSizes(current, currentWorkspaceWidth(workspaceRef));
+        const next = fitPanelSizes(current, currentWorkspaceWidth(workspaceRef), inspectorOpen);
         return next.browserWidth === current.browserWidth && next.inspectorWidth === current.inspectorWidth
           ? current
           : next;
@@ -142,7 +150,7 @@ export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | nul
       window.removeEventListener("resize", fitToWorkspace);
       observer?.disconnect();
     };
-  }, [workspaceRef]);
+  }, [workspaceRef, inspectorOpen]);
 
   useEffect(() => {
     try {
@@ -156,9 +164,9 @@ export function useWorkspacePanelSizes(workspaceRef: RefObject<HTMLElement | nul
   return {
     ...sizes,
     browserMinimumWidth: PANEL_LIMITS.browser.minWidth,
-    browserMaximumWidth: maximumPanelWidth("browser", sizes, workspaceWidth),
+    browserMaximumWidth: maximumPanelWidth("browser", sizes, workspaceWidth, inspectorOpen),
     inspectorMinimumWidth: PANEL_LIMITS.inspector.minWidth,
-    inspectorMaximumWidth: maximumPanelWidth("inspector", sizes, workspaceWidth),
+    inspectorMaximumWidth: maximumPanelWidth("inspector", sizes, workspaceWidth, inspectorOpen),
     resizePanel,
     resetPanel,
   };

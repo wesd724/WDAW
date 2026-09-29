@@ -40,13 +40,11 @@ export function SidebarBrowser() {
       <div role="tabpanel">
         {activeTab === "instruments" ? <InstrumentBrowser /> : <PatternBrowser />}
       </div>
-      <p className="empty-hint">
-        {activeTab === "instruments"
-          ? "음색을 선택해 빈 편집기를 열고 첫 노트나 드럼 히트를 입력하면 패턴으로 저장합니다."
-          : editorView === "playlist"
-            ? "한 번 클릭하면 배치 패턴만 바뀝니다. 열기 버튼이나 더블클릭으로 편집기를 엽니다."
-            : "패턴을 선택하면 해당 피아노 롤 또는 드럼 시퀀서가 열립니다."}
-      </p>
+      {activeTab === "patterns" && <p className="empty-hint">
+        {editorView === "playlist"
+          ? "클릭: 배치 패턴 선택 · 열기 또는 더블클릭: 편집"
+          : "패턴을 누르면 해당 편집기가 열립니다."}
+      </p>}
     </aside>
   );
 }

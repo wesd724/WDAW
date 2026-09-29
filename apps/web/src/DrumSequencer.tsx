@@ -7,6 +7,7 @@ import {
   drumVoicePitchesForPattern,
 } from "./drum-voices";
 import { MAX_BARS, PPQ, useEditorStore } from "./editor-store";
+import { EditorGuide } from "./EditorGuide";
 import { PlaybackPlayhead } from "./PlaybackPlayhead";
 import { useTimelineRulerWheelZoom, useTimelineZoom } from "./timeline-zoom";
 
@@ -134,12 +135,14 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
   return (
     <section className="drum-workspace">
       <header className="editor-header">
-        <div>
-          <strong>드럼 스텝 시퀀서</strong>
-          <span>
-            클릭 또는 드래그: 스텝 켜기/끄기 · 한 마디 16스텝 · 마디 눈금 휠: 확대/축소
-            {activePatternId === draftPatternId ? " · 첫 히트를 입력하면 패턴 저장" : ""}
-          </span>
+        <div className="editor-heading">
+          <div className="editor-title-row">
+            <strong>드럼 스텝 시퀀서</strong>
+            <EditorGuide label="드럼 시퀀서 조작 도움말">
+              스텝을 클릭하거나 드래그해 히트를 켜고 끕니다. 채널 이름을 누르면 소리를 미리 들을 수 있고, 마디 눈금 위에서 휠을 돌리면 가로 배율이 바뀝니다.
+            </EditorGuide>
+          </div>
+          <span>한 마디 16스텝{activePatternId === draftPatternId ? " · 첫 히트 입력 시 패턴 저장" : ""}</span>
         </div>
         <div className="editor-controls">
           <label>

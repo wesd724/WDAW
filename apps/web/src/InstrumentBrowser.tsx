@@ -7,7 +7,7 @@ export function InstrumentBrowser() {
   return (
     <section className="instrument-browser" aria-label="악기 및 음색">
       <h2>악기·음색</h2>
-      <p>음색을 누르면 빈 편집기를 엽니다. 첫 노트나 드럼 히트를 입력할 때 패턴으로 저장됩니다.</p>
+      <p>악기를 선택하고 첫 노트나 히트를 입력하면 패턴이 저장됩니다.</p>
       {INSTRUMENT_CATEGORIES.map((category, index) => {
         const instruments = INSTRUMENT_CATALOG.filter((instrument) => instrument.category === category);
         return (
@@ -18,6 +18,7 @@ export function InstrumentBrowser() {
                 <button
                   className="instrument-catalog-item"
                   key={instrument.id}
+                  title={`${instrument.name} · ${instrument.description}`}
                   onClick={() => createPattern(instrument.id)}
                 >
                   <strong>{instrument.name}</strong>

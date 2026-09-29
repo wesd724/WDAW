@@ -17,6 +17,7 @@ import {
   useEditorStore,
 } from "./editor-store";
 import { instrumentForId } from "./instrument-catalog";
+import { EditorGuide } from "./EditorGuide";
 import {
   constrainPlaylistClipDrag,
   mergeIdSelection,
@@ -434,9 +435,14 @@ export function PlaylistEditor() {
   return (
     <section className="playlist-workspace">
       <header className="editor-header">
-        <div>
-          <strong>플레이리스트</strong>
-          <span>클릭·Ctrl/Cmd·Shift·영역 드래그: 선택 · 선택 묶음 드래그: 이동 · Ctrl/Cmd+드래그: 복사 · 우클릭: 삭제 · 마디 눈금 휠: 확대/축소</span>
+        <div className="editor-heading">
+          <div className="editor-title-row">
+            <strong>플레이리스트</strong>
+            <EditorGuide label="플레이리스트 조작 도움말">
+              클릭·Ctrl/Cmd·Shift 또는 빈 영역 드래그로 클립을 선택합니다. 선택한 클립을 드래그해 이동하거나 Ctrl/Cmd와 함께 드래그해 복사할 수 있습니다. 우클릭으로 삭제하고, 마디 눈금 위에서 휠을 돌려 가로 배율을 조절합니다.
+            </EditorGuide>
+          </div>
+          <span>패턴을 트랙에 배치해 곡을 구성합니다.</span>
         </div>
         <div className="editor-controls playlist-editor-controls">
           <label className="playlist-pattern-picker">

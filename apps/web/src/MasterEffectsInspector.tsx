@@ -7,7 +7,7 @@ export function MasterEffectsInspector() {
   return (
     <>
       <h2>마스터 효과</h2>
-      <p className="inspector-help">모든 악기의 dry 신호와 공용 리버브 return이 마지막 리미터를 거쳐 출력됩니다.</p>
+      <p className="inspector-help">공용 리버브와 최종 출력 리미터를 조절합니다.</p>
 
       <section className="effect-section">
         <label className="effect-toggle">

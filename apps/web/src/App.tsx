@@ -8,6 +8,7 @@ import {
 import { isProjectDocument, midiNoteName } from "@wdaw/daw-model";
 import { IndexedDbProjectRepository } from "@wdaw/project-storage";
 import { DrumSequencer } from "./DrumSequencer";
+import { EditorGuide } from "./EditorGuide";
 import { MasterEffectsInspector } from "./MasterEffectsInspector";
 import { MusicGlossaryDialog } from "./MusicGlossary";
 import { PatternSoundControls } from "./PatternSoundControls";
@@ -92,6 +93,14 @@ function isTextEditingTarget(target: EventTarget | null): boolean {
     || (target instanceof HTMLElement && target.isContentEditable);
 }
 
+function readInspectorOpen(): boolean {
+  try {
+    return window.localStorage.getItem('wdaw:inspector-open') === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const state = useEditorStore();
   const {
@@ -110,7 +119,6 @@ export function App() {
     totalBars,
     pianoRollSnapDivision,
     playlistBars,
-    playlistSnapDivision,
     clearAllNotes: clearAllNotesInStore,
     clearSustainEvents,
     deletePattern,
@@ -131,6 +139,7 @@ export function App() {
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [barsDraft, setBarsDraft] = useState(String(totalBars));
   const [glossaryOpen, setGlossaryOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen);
   const playbackTimer = useRef<number | undefined>(undefined);
   const playbackGeneration = useRef(0);
   const playbackStarting = useRef(false);
@@ -145,7 +154,7 @@ export function App() {
     inspectorMaximumWidth,
     resizePanel,
     resetPanel,
-  } = useWorkspacePanelSizes(workspaceRef);
+  } = useWorkspacePanelSizes(workspaceRef, inspectorOpen);
   const selectedNotes = notes.filter((note) => selectedNoteIds.includes(note.id));
   const selectedNote = selectedNotes.length === 1 ? selectedNotes[0] : undefined;
   const hasMultipleSelection = selectedNotes.length > 1;
@@ -193,6 +202,13 @@ export function App() {
 
   useEffect(() => setBpmDraft(String(bpm)), [bpm]);
   useEffect(() => setBarsDraft(String(totalBars)), [totalBars]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('wdaw:inspector-open', String(inspectorOpen));
+    } catch {
+      // 저장소가 없어도 현재 세션에서는 패널을 여닫을 수 있다.
+    }
+  }, [inspectorOpen]);
   useEffect(() => masterBus.setSettings(masterEffects), [masterEffects]);
   useEffect(() => {
     if (!activePattern) return;
@@ -447,20 +463,23 @@ export function App() {
         </div>
         <label className="bpm-control">BPM<input className="bpm-input" type="number" min="30" max="300" value={bpmDraft} onChange={(event) => updateBpmDraft(event.currentTarget.value)} onBlur={() => setBpmDraft(String(bpm))} /></label>
         <div className="transport-spacer" />
-        <span className="tool-hint">
-          {editorView === "playlist"
-            ? `플레이리스트 1/${playlistSnapDivision} 스냅`
-            : editorView === "drum-sequencer"
-              ? "드럼 1/16 스텝"
-              : `피아노 롤 1/${pianoRollSnapDivision} 스냅`} · 서버 없이 로컬 자동 저장
-        </span>
+        <button
+          className={inspectorOpen ? 'inspector-toggle active' : 'inspector-toggle'}
+          aria-expanded={inspectorOpen}
+          aria-controls={inspectorOpen ? 'inspector-panel' : undefined}
+          onClick={() => setInspectorOpen((open) => !open)}
+        >
+          {editorView === 'playlist' ? '마스터 효과' : '패턴 속성'}
+        </button>
       </section>
 
       <section
         ref={workspaceRef}
-        className="workspace"
+        className={inspectorOpen ? 'workspace inspector-open' : 'workspace'}
         style={{
-          gridTemplateColumns: `${browserWidth}px ${WORKSPACE_RESIZE_HANDLE_WIDTH}px minmax(${MIN_WORKSPACE_EDITOR_WIDTH}px, 1fr) ${WORKSPACE_RESIZE_HANDLE_WIDTH}px ${inspectorWidth}px`,
+          gridTemplateColumns: inspectorOpen
+            ? `${browserWidth}px ${WORKSPACE_RESIZE_HANDLE_WIDTH}px minmax(${MIN_WORKSPACE_EDITOR_WIDTH}px, 1fr) ${WORKSPACE_RESIZE_HANDLE_WIDTH}px ${inspectorWidth}px`
+            : `${browserWidth}px ${WORKSPACE_RESIZE_HANDLE_WIDTH}px minmax(${MIN_WORKSPACE_EDITOR_WIDTH}px, 1fr)`,
         }}
       >
         <SidebarBrowser />
@@ -482,12 +501,14 @@ export function App() {
         ) : (
           <section className="piano-workspace">
             <header className="editor-header">
-              <div>
-                <strong>피아노 롤 · {activePattern?.name}</strong>
-                <span>
-                  {activeInstrument?.name} · 1/{pianoRollSnapDivision} 스냅 · 상하좌우 스크롤
-                  {activePatternIsDraft ? " · 첫 노트를 입력하면 패턴 저장" : ""}
-                </span>
+              <div className="editor-heading">
+                <div className="editor-title-row">
+                  <strong>피아노 롤 · {activePattern?.name}</strong>
+                  <EditorGuide label="피아노 롤 조작 도움말">
+                    클릭으로 노트를 입력하고 드래그로 이동하거나 길이를 조절합니다. Ctrl/Cmd를 누른 채 드래그하면 복사하고, 우클릭으로 삭제합니다. 마디 눈금 위에서 휠을 돌리면 가로 배율이 바뀝니다.
+                  </EditorGuide>
+                </div>
+                <span>{activeInstrument?.name} · 1/{pianoRollSnapDivision} 스냅{activePatternIsDraft ? " · 첫 노트 입력 시 패턴 저장" : ""}</span>
               </div>
               <div className="editor-controls">
                 <label>스냅<select value={pianoRollSnapDivision} onChange={(event) => setPianoRollSnapDivision(Number(event.currentTarget.value) as SnapDivision)}><option value="4">1/4</option><option value="8">1/8</option><option value="16">1/16</option><option value="32">1/32</option></select></label>
@@ -508,15 +529,15 @@ export function App() {
           </section>
         )}
 
-        <WorkspacePanelResizeHandle
+        {inspectorOpen && <WorkspacePanelResizeHandle
           side="inspector"
           value={inspectorWidth}
           minimum={inspectorMinimumWidth}
           maximum={inspectorMaximumWidth}
           onChange={(width) => resizePanel("inspector", width)}
           onReset={() => resetPanel("inspector")}
-        />
-        <aside id="inspector-panel" className="inspector-panel">
+        />}
+        {inspectorOpen && <aside id="inspector-panel" className="inspector-panel">
           {editorView === "playlist" ? (
             <MasterEffectsInspector />
           ) : editorView === "drum-sequencer" ? (
@@ -567,7 +588,7 @@ export function App() {
               <div className="note-meta"><span>길이</span><strong>{hasMultipleSelection ? "여러 길이" : formatNoteLength(selectedNote?.durationTick ?? ticksForDivision(pianoRollSnapDivision))}</strong></div>
             </>
           )}
-        </aside>
+        </aside>}
       </section>
 
       <footer><span>Web Audio 절차적 악기 엔진</span><span>음역 {midiNoteName(MIN_PITCH)}–{midiNoteName(MAX_PITCH)}</span><span className="ready">● {audioStatus}</span></footer>
