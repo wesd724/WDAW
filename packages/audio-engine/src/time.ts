@@ -20,6 +20,7 @@ export interface PlayableNote {
   readonly pitch: number;
   readonly velocity: number;
   readonly gain?: number;
+  readonly pedalHoldTick?: number;
 }
 
 export interface PlayableControlChange {

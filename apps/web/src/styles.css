@@ -11,6 +11,13 @@ button, input { font: inherit; }
 button { color: inherit; cursor: pointer; }
 
 .daw-shell { display: grid; grid-template-rows: 48px 58px 1fr 27px; height: 100vh; background: #11141b; }
+.project-recovery { display: grid; place-items: center; min-height: 100vh; padding: 24px; background: #11141b; }
+.project-recovery-card { width: min(520px, 100%); padding: 28px; border: 1px solid #3a4252; border-radius: 10px; background: #171b25; }
+.project-recovery-card strong { color: #89b4fa; letter-spacing: .08em; }
+.project-recovery-card h1 { margin: 20px 0 12px; font-size: 20px; }
+.project-recovery-card p { color: #b2b9c8; line-height: 1.6; }
+.project-recovery-card button { margin-top: 10px; padding: 9px 14px; border: 1px solid #89b4fa; border-radius: 5px; background: #293a54; }
+.project-recovery-card [role="alert"] { color: #f38ba8; }
 .topbar, .transport, footer { display: flex; align-items: center; border-bottom: 1px solid #292d38; }
 .topbar { gap: 22px; padding: 0 14px; background: #151820; }
 .brand { display: flex; align-items: center; gap: 9px; letter-spacing: .08em; }

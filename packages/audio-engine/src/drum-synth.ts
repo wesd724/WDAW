@@ -10,6 +10,7 @@ export class WebAudioDrumSynth {
   #context: AudioContext | undefined;
   #output: GainNode | undefined;
   #outputGain = 1;
+  #disposed = false;
   readonly #sources = new Set<AudioScheduledSourceNode>();
   readonly #openHats = new Set<ChokableHat>();
 
@@ -74,9 +75,12 @@ export class WebAudioDrumSynth {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
     this.stop();
     this.#output?.disconnect();
     this.#output = undefined;
+    this.masterBus?.releaseChannel(this.channelId);
     const context = this.#context;
     this.#context = undefined;
     if (!this.masterBus && context && context.state !== "closed") void context.close();
@@ -137,7 +141,12 @@ export class WebAudioDrumSynth {
   }
 
   async #readyContext(): Promise<AudioContext> {
+    if (this.#disposed) throw new Error("종료된 드럼 악기는 재생할 수 없습니다.");
     const channel = this.masterBus ? await this.masterBus.readyChannel(this.channelId) : undefined;
+    if (this.#disposed) {
+      this.masterBus?.releaseChannel(this.channelId);
+      throw new Error("종료된 드럼 악기는 재생할 수 없습니다.");
+    }
     const context = channel?.context ?? this.#context ?? new AudioContext({ latencyHint: "interactive" });
     this.#context = context;
     if (!this.#output) {
@@ -158,6 +167,7 @@ export class WebAudioDrumSynth {
       this.#output = output;
     }
     if (context.state === "suspended") await context.resume();
+    if (this.#disposed) throw new Error("종료된 드럼 악기는 재생할 수 없습니다.");
     return context;
   }
 

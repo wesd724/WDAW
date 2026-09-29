@@ -70,6 +70,23 @@ function playableNote(pattern: PatternDocument, note: NoteEvent): PlayableNote |
   } : undefined;
 }
 
+function pedalHoldWithinClip(
+  sustainEvents: readonly ControlChangeEvent[],
+  noteOffTick: number,
+  clipDurationTick: number,
+): number {
+  let pedalOn = false;
+  for (const event of sustainEvents) {
+    if (event.startTick >= clipDurationTick) break;
+    if (event.startTick <= noteOffTick) {
+      pedalOn = event.value >= 64;
+    } else if (pedalOn && event.value < 64) {
+      return event.startTick - noteOffTick;
+    }
+  }
+  return pedalOn ? Math.max(0, clipDurationTick - noteOffTick) : 0;
+}
+
 export function patternPlaybackMaterial(pattern: PatternDocument): PlaybackMaterial {
   if (pattern.instrumentId === "instrument-procedural-drums") {
     return {
@@ -111,7 +128,6 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
     outputGain: number;
     reverbSend: number;
     notes: PlayableNote[];
-    controls: ControlChangeEvent[];
   }>();
   const drumsByPattern = new Map<string, {
     outputGain: number;
@@ -140,7 +156,6 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
       outputGain: number;
       reverbSend: number;
       notes: PlayableNote[];
-      controls: ControlChangeEvent[];
     } = pitchedByPattern.get(pattern.id) ?? {
       instrumentId: pattern.instrumentId,
       synthesisEngine: pattern.synthesisEngine ?? "reference",
@@ -148,9 +163,11 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
       outputGain: pattern.outputGain ?? 1,
       reverbSend: pattern.reverbSend ?? 0.12,
       notes: [],
-      controls: [],
     };
     pitchedByPattern.set(pattern.id, part);
+    const sustainEvents = pattern.controlChanges
+      .filter((control) => control.controller === 64)
+      .sort((left, right) => left.startTick - right.startTick);
     for (const note of pattern.notes) {
       if (note.startTick >= clip.durationTick) continue;
       const playable = playableNote(pattern, note);
@@ -159,20 +176,17 @@ export function playlistPlaybackMaterial(project: ProjectDocument): PlaybackMate
         ...playable,
         startTick: clip.startTick + note.startTick,
         durationTick: Math.min(note.durationTick, clip.durationTick - note.startTick),
-      });
-    }
-    for (const control of pattern.controlChanges) {
-      if (control.startTick >= clip.durationTick) continue;
-      part.controls.push({
-        ...control,
-        id: `${clip.id}:${control.id}`,
-        startTick: clip.startTick + control.startTick,
+        pedalHoldTick: pedalHoldWithinClip(
+          sustainEvents,
+          Math.min(note.startTick + note.durationTick, clip.durationTick),
+          clip.durationTick,
+        ),
       });
     }
   }
 
   return {
-    pitched: [...pitchedByPattern].map(([playbackId, part]) => ({ playbackId, ...part })),
+    pitched: [...pitchedByPattern].map(([playbackId, part]) => ({ playbackId, ...part, controls: [] })),
     drums: [...drumsByPattern].map(([playbackId, part]) => ({ playbackId, ...part })),
   };
 }

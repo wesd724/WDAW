@@ -24,6 +24,7 @@ export class WebAudioSynth {
   #physicalModel: PhysicalModelEngine | undefined;
   #synthesisEngine: SynthesisEngineMode = "reference";
   #outputGain = 1;
+  #disposed = false;
   readonly #voices = new Set<ActiveVoice>();
 
   constructor(
@@ -104,18 +105,21 @@ export class WebAudioSynth {
     for (const note of notes) {
       const start = ticksToSeconds(note.startTick, ppq, beatsPerMinute);
       const duration = Math.max(0.04, ticksToSeconds(note.durationTick, ppq, beatsPerMinute));
-      const noteOffTick = note.startTick + note.durationTick;
-      const pedalState = [...sustainEvents]
-        .filter((event) => event.startTick <= noteOffTick)
-        .at(-1)?.value ?? 0;
-      const nextPedalOff = pedalState >= 64
-        ? sustainEvents.find((event) => event.startTick > noteOffTick && event.value < 64)
-        : undefined;
-      const pedalHoldSeconds = pedalState >= 64
-        ? nextPedalOff
-          ? Math.min(12, ticksToSeconds(nextPedalOff.startTick - noteOffTick, ppq, beatsPerMinute))
-          : this.#naturalSustainHold(note.pitch)
-        : 0;
+      let pedalHoldSeconds = 0;
+      if (note.pedalHoldTick !== undefined) {
+        pedalHoldSeconds = Math.min(12, Math.max(0, ticksToSeconds(note.pedalHoldTick, ppq, beatsPerMinute)));
+      } else {
+        const noteOffTick = note.startTick + note.durationTick;
+        const pedalState = [...sustainEvents]
+          .filter((event) => event.startTick <= noteOffTick)
+          .at(-1)?.value ?? 0;
+        if (pedalState >= 64) {
+          const nextPedalOff = sustainEvents.find((event) => event.startTick > noteOffTick && event.value < 64);
+          pedalHoldSeconds = nextPedalOff
+            ? Math.min(12, ticksToSeconds(nextPedalOff.startTick - noteOffTick, ppq, beatsPerMinute))
+            : this.#naturalSustainHold(note.pitch);
+        }
+      }
       const tail = this.#scheduleVoice(
         context,
         note.pitch,
@@ -148,6 +152,8 @@ export class WebAudioSynth {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
     this.stop();
     this.#piano?.dispose();
     this.#piano = undefined;
@@ -157,6 +163,7 @@ export class WebAudioSynth {
     this.#master = undefined;
     this.#localOutput?.disconnect();
     this.#localOutput = undefined;
+    this.masterBus?.releaseChannel(this.channelId);
     if (!this.masterBus) {
       const context = this.#context;
       this.#context = undefined;
@@ -165,7 +172,12 @@ export class WebAudioSynth {
   }
 
   async #readyContext(): Promise<AudioContext> {
+    if (this.#disposed) throw new Error("종료된 악기는 재생할 수 없습니다.");
     const channel = this.masterBus ? await this.masterBus.readyChannel(this.channelId) : undefined;
+    if (this.#disposed) {
+      this.masterBus?.releaseChannel(this.channelId);
+      throw new Error("종료된 악기는 재생할 수 없습니다.");
+    }
     const context = channel?.context ?? this.#context ?? new AudioContext({ latencyHint: "interactive" });
     this.#context = context;
 
@@ -189,10 +201,16 @@ export class WebAudioSynth {
     }
 
     if (context.state === "suspended") await context.resume();
+    if (this.#disposed) throw new Error("종료된 악기는 재생할 수 없습니다.");
 
     if (this.#synthesisEngine === "physical") {
       if (!this.#physicalModel) {
-        this.#physicalModel = await PhysicalModelEngine.create(context, this.#master, this.presetId);
+        const physicalModel = await PhysicalModelEngine.create(context, this.#master, this.presetId);
+        if (this.#disposed) {
+          physicalModel.dispose();
+          throw new Error("종료된 악기는 재생할 수 없습니다.");
+        }
+        this.#physicalModel = physicalModel;
       }
     } else {
       const pianoCharacter = pianoCharacterForPreset(this.presetId);

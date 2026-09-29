@@ -41,12 +41,17 @@ const masterBus = new WebAudioMasterBus();
 const synths = new Map<string, WebAudioSynth>();
 const drumSynths = new Map<string, WebAudioDrumSynth>();
 const projectRepository = new IndexedDbProjectRepository();
+let audioInstanceSequence = 0;
 
 function synthForPattern(patternId: string, instrumentId: string): WebAudioSynth {
   const existing = synths.get(patternId);
   if (existing) return existing;
   const instrument = instrumentForId(instrumentId);
-  const synth = new WebAudioSynth(instrument.presetId ?? "soft-piano", masterBus, `synth:${patternId}`);
+  const synth = new WebAudioSynth(
+    instrument.presetId ?? "soft-piano",
+    masterBus,
+    `synth:${patternId}:${++audioInstanceSequence}`,
+  );
   synths.set(patternId, synth);
   return synth;
 }
@@ -54,7 +59,7 @@ function synthForPattern(patternId: string, instrumentId: string): WebAudioSynth
 function drumSynthForPattern(patternId: string): WebAudioDrumSynth {
   const existing = drumSynths.get(patternId);
   if (existing) return existing;
-  const synth = new WebAudioDrumSynth(masterBus, `drums:${patternId}`);
+  const synth = new WebAudioDrumSynth(masterBus, `drums:${patternId}:${++audioInstanceSequence}`);
   drumSynths.set(patternId, synth);
   return synth;
 }
@@ -64,18 +69,35 @@ function stopAllSynths(): void {
   for (const synth of drumSynths.values()) synth.stop();
 }
 
+function disposeSynthForPattern(patternId: string): void {
+  synths.get(patternId)?.dispose();
+  synths.delete(patternId);
+  drumSynths.get(patternId)?.dispose();
+  drumSynths.delete(patternId);
+}
+
+function disposeAllSynths(): void {
+  for (const patternId of new Set([...synths.keys(), ...drumSynths.keys()])) {
+    disposeSynthForPattern(patternId);
+  }
+}
+
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    stopAllSynths();
-    for (const synth of synths.values()) synth.dispose();
-    for (const synth of drumSynths.values()) synth.dispose();
-    synths.clear();
-    drumSynths.clear();
+    disposeAllSynths();
     masterBus.dispose();
   });
 }
 
 type SaveStatus = "불러오는 중" | "저장 중" | "저장됨" | "저장 오류";
+type LoadFailure = "invalid" | "unavailable" | undefined;
+
+function isVelocityAdjustmentKey(key: string): boolean {
+  return key === "ArrowLeft" || key === "ArrowRight"
+    || key === "ArrowUp" || key === "ArrowDown"
+    || key === "Home" || key === "End"
+    || key === "PageUp" || key === "PageDown";
+}
 
 function formatNoteLength(durationTick: number): string {
   const wholeNoteTicks = PPQ * 4;
@@ -125,6 +147,8 @@ export function App() {
     setProjectName,
     setEditorView,
     setInputVelocity,
+    beginPatternEdit,
+    endPatternEdit,
     setPitchGain,
     setBpm,
     setTotalBars,
@@ -136,11 +160,17 @@ export function App() {
   const activeInstrument = activePattern ? instrumentForId(activePattern.instrumentId) : undefined;
   const [audioStatus, setAudioStatus] = useState("소리를 들으려면 화면을 클릭하세요.");
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("불러오는 중");
+  const [storageReady, setStorageReady] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<LoadFailure>(undefined);
+  const [unreadableProject, setUnreadableProject] = useState<unknown>(undefined);
+  const [backupError, setBackupError] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [barsDraft, setBarsDraft] = useState(String(totalBars));
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen);
   const playbackTimer = useRef<number | undefined>(undefined);
+  const autoSaveTimer = useRef<number | undefined>(undefined);
+  const persistenceReady = useRef(false);
   const playbackGeneration = useRef(0);
   const playbackStarting = useRef(false);
   const glossaryButtonRef = useRef<HTMLButtonElement>(null);
@@ -165,26 +195,38 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    let hydrated = false;
-    let saveTimer: number | undefined;
     const load = async () => {
       try {
         const project = await projectRepository.load("local-project");
-        if (isProjectDocument(project)) useEditorStore.getState().loadProject(project);
-        else await projectRepository.save(editorStateToProject(useEditorStore.getState()));
-        if (active) setSaveStatus("저장됨");
+        if (!active) return;
+        if (project === undefined) {
+          await projectRepository.save(editorStateToProject(useEditorStore.getState()));
+        } else if (isProjectDocument(project)) {
+          useEditorStore.getState().loadProject(project);
+        } else {
+          setUnreadableProject(project);
+          setLoadFailure("invalid");
+          return;
+        }
+        if (!active) return;
+        persistenceReady.current = true;
+        setStorageReady(true);
+        setSaveStatus("저장됨");
       } catch {
-        if (active) setSaveStatus("저장 오류");
-      } finally {
-        hydrated = true;
+        if (active) {
+          setLoadFailure("unavailable");
+          setSaveStatus("저장 오류");
+        }
       }
     };
     void load();
     const unsubscribe = useEditorStore.subscribe(() => {
-      if (!hydrated) return;
-      if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+      if (!persistenceReady.current) return;
+      if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
       if (active) setSaveStatus("저장 중");
-      saveTimer = window.setTimeout(() => {
+      autoSaveTimer.current = window.setTimeout(() => {
+        autoSaveTimer.current = undefined;
+        if (!persistenceReady.current) return;
         void projectRepository.save(editorStateToProject(useEditorStore.getState()))
           .then(() => { if (active) setSaveStatus("저장됨"); })
           .catch(() => { if (active) setSaveStatus("저장 오류"); });
@@ -192,11 +234,13 @@ export function App() {
     });
     return () => {
       active = false;
+      persistenceReady.current = false;
       unsubscribe();
-      if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+      if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = undefined;
       if (playbackTimer.current !== undefined) window.clearTimeout(playbackTimer.current);
       playbackCursorClock.stop();
-      stopAllSynths();
+      disposeAllSynths();
     };
   }, []);
 
@@ -210,6 +254,12 @@ export function App() {
     }
   }, [inspectorOpen]);
   useEffect(() => masterBus.setSettings(masterEffects), [masterEffects]);
+  useEffect(() => {
+    const activeIds = new Set(patterns.map((pattern) => pattern.id));
+    for (const patternId of new Set([...synths.keys(), ...drumSynths.keys()])) {
+      if (!activeIds.has(patternId)) disposeSynthForPattern(patternId);
+    }
+  }, [patterns]);
   useEffect(() => {
     if (!activePattern) return;
     const outputGain = activePattern.outputGain ?? 1;
@@ -236,6 +286,7 @@ export function App() {
   }, []);
 
   const saveNow = async () => {
+    if (!persistenceReady.current) return;
     setSaveStatus("저장 중");
     try {
       await projectRepository.save(editorStateToProject(useEditorStore.getState()));
@@ -246,15 +297,50 @@ export function App() {
   };
 
   const loadNow = async () => {
+    if (!persistenceReady.current) return;
+    persistenceReady.current = false;
+    if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
+    autoSaveTimer.current = undefined;
+    setStorageReady(false);
     setSaveStatus("불러오는 중");
     try {
       const project = await projectRepository.load(useEditorStore.getState().projectId);
-      if (!isProjectDocument(project)) throw new Error("저장 프로젝트 없음");
-      stopAllSynths();
+      if (project === undefined) {
+        persistenceReady.current = true;
+        setStorageReady(true);
+        setSaveStatus("저장 오류");
+        return;
+      }
+      if (!isProjectDocument(project)) {
+        setUnreadableProject(project);
+        setLoadFailure("invalid");
+        return;
+      }
+      stopPlayback();
+      disposeAllSynths();
       useEditorStore.getState().loadProject(project);
+      persistenceReady.current = true;
+      setStorageReady(true);
       setSaveStatus("저장됨");
     } catch {
+      setLoadFailure("unavailable");
       setSaveStatus("저장 오류");
+    }
+  };
+
+  const downloadStoredProject = () => {
+    try {
+      const json = JSON.stringify(unreadableProject, null, 2);
+      if (json === undefined) throw new Error("백업할 데이터가 없습니다.");
+      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "wdaw-recovery-project.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      setBackupError(false);
+    } catch {
+      setBackupError(true);
     }
   };
 
@@ -418,6 +504,7 @@ export function App() {
     if (!window.confirm(`'${activePattern.name}'과 배치된 클립을 삭제할까요?`)) return;
     stopPlayback();
     deletePattern(activePattern.id);
+    disposeSynthForPattern(activePattern.id);
   };
 
   const updateBpmDraft = (value: string) => {
@@ -431,6 +518,31 @@ export function App() {
     const parsed = Number(value);
     if (value.trim() !== "" && Number.isFinite(parsed) && parsed >= 1 && parsed <= MAX_BARS) setTotalBars(parsed);
   };
+
+  if (!storageReady) {
+    return (
+      <main className="project-recovery">
+        <div className="project-recovery-card">
+          <strong>WDAW</strong>
+          {loadFailure === undefined ? (
+            <p>로컬 프로젝트를 불러오는 중입니다.</p>
+          ) : loadFailure === "invalid" ? (
+            <>
+              <h1>저장된 프로젝트를 읽을 수 없습니다</h1>
+              <p>지원하지 않는 버전이거나 데이터가 손상되었습니다. 기존 저장값은 그대로 보존했고 편집과 자동 저장을 멈췄습니다.</p>
+              <button onClick={downloadStoredProject}>원본 프로젝트 JSON 백업</button>
+              {backupError && <p role="alert">백업 파일을 만들지 못했습니다. 브라우저 저장소를 확인해 주세요.</p>}
+            </>
+          ) : (
+            <>
+              <h1>브라우저 저장소에 접근할 수 없습니다</h1>
+              <p>기존 프로젝트를 확인할 수 없어 편집과 저장을 멈췄습니다. 저장소 접근 상태를 확인한 뒤 페이지를 새로고침해 주세요.</p>
+            </>
+          )}
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="daw-shell">
@@ -566,7 +678,19 @@ export function App() {
               <label>
                 {selectedNotes.length > 0 ? "선택 노트 Velocity" : "새 노트 Velocity"}
                 <output>{inputVelocity}</output>
-                <input type="range" min="1" max="127" value={inputVelocity} onChange={(event) => setInputVelocity(event.currentTarget.valueAsNumber)} />
+                <input
+                  type="range"
+                  min="1"
+                  max="127"
+                  value={inputVelocity}
+                  onChange={(event) => setInputVelocity(event.currentTarget.valueAsNumber)}
+                  onPointerDown={() => { if (selectedNoteIds.length > 0) beginPatternEdit(); }}
+                  onPointerUp={endPatternEdit}
+                  onPointerCancel={endPatternEdit}
+                  onKeyDown={(event) => { if (selectedNoteIds.length > 0 && isVelocityAdjustmentKey(event.key)) beginPatternEdit(); }}
+                  onKeyUp={(event) => { if (isVelocityAdjustmentKey(event.key)) endPatternEdit(); }}
+                  onBlur={endPatternEdit}
+                />
               </label>
               {selectedNote && selectedPitchGain !== undefined ? (
                 <label>

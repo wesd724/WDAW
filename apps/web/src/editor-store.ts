@@ -46,6 +46,7 @@ interface PatternEditSnapshot {
   readonly notes: readonly NoteEvent[];
   readonly sustainEvents: readonly ControlChangeEvent[];
   readonly selectedNoteIds: readonly string[];
+  readonly inputVelocity: number;
 }
 
 interface PatternEditCommand {
@@ -120,12 +121,13 @@ function patternBars(pattern: PatternDocument): number {
 
 function patternEditSnapshot(
   state: EditorState,
-  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds">> = {},
+  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds" | "inputVelocity">> = {},
 ): PatternEditSnapshot {
   return {
     notes: change.notes ?? state.notes,
     sustainEvents: change.sustainEvents ?? state.sustainEvents,
     selectedNoteIds: change.selectedNoteIds ?? state.selectedNoteIds,
+    inputVelocity: change.inputVelocity ?? state.inputVelocity,
   };
 }
 
@@ -159,7 +161,7 @@ function patternEditHistory(state: EditorState): PatternEditHistory {
 
 function recordPatternEdit(
   state: EditorState,
-  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds">>,
+  change: Partial<Pick<EditorState, "notes" | "sustainEvents" | "selectedNoteIds" | "inputVelocity">>,
 ): Partial<EditorState> {
   const history = patternEditHistory(state);
   const before = patternEditSnapshot(state);
@@ -805,10 +807,15 @@ export const useEditorStore = create<EditorState>((set) => ({
     : recordPatternEdit(state, { sustainEvents: [] })),
   setInputVelocity: (velocity) => set((state) => {
     const inputVelocity = clamp(velocity, 1, 127);
-    return {
+    const selectedIds = new Set(state.selectedNoteIds);
+    const hasNoteChange = state.notes.some((note) => selectedIds.has(note.id) && note.velocity !== inputVelocity);
+    if (!hasNoteChange) return { inputVelocity };
+    return recordPatternEdit(state, {
       inputVelocity,
-      notes: state.notes.map((note) => state.selectedNoteIds.includes(note.id) ? { ...note, velocity: inputVelocity } : note),
-    };
+      notes: state.notes.map((note) => selectedIds.has(note.id)
+        ? { ...note, velocity: inputVelocity }
+        : note),
+    });
   }),
   setBpm: (bpm) => set({ bpm: clamp(bpm, 30, 300) }),
   setTotalBars: (totalBars) => set((state) => {
@@ -861,14 +868,11 @@ export const useEditorStore = create<EditorState>((set) => ({
     if (history.transactionStart || history.undo.length === 0) return {};
     const command = history.undo[history.undo.length - 1];
     if (!command || command.patternId !== state.activePatternId) return {};
-    const selectedNote = command.before.selectedNoteIds.length === 1
-      ? command.before.notes.find((note) => note.id === command.before.selectedNoteIds[0])
-      : undefined;
     return {
       notes: command.before.notes,
       sustainEvents: command.before.sustainEvents,
       selectedNoteIds: command.before.selectedNoteIds,
-      ...(selectedNote ? { inputVelocity: selectedNote.velocity } : {}),
+      inputVelocity: command.before.inputVelocity,
       patternEditHistories: {
         ...state.patternEditHistories,
         [state.activePatternId]: {
@@ -883,14 +887,11 @@ export const useEditorStore = create<EditorState>((set) => ({
     if (history.transactionStart || history.redo.length === 0) return {};
     const command = history.redo[history.redo.length - 1];
     if (!command || command.patternId !== state.activePatternId) return {};
-    const selectedNote = command.after.selectedNoteIds.length === 1
-      ? command.after.notes.find((note) => note.id === command.after.selectedNoteIds[0])
-      : undefined;
     return {
       notes: command.after.notes,
       sustainEvents: command.after.sustainEvents,
       selectedNoteIds: command.after.selectedNoteIds,
-      ...(selectedNote ? { inputVelocity: selectedNote.velocity } : {}),
+      inputVelocity: command.after.inputVelocity,
       patternEditHistories: {
         ...state.patternEditHistories,
         [state.activePatternId]: {

@@ -121,12 +121,23 @@ export class WebAudioMasterBus {
     return { context, destination: channel.input };
   }
 
+  releaseChannel(channelId: string): void {
+    const channel = this.#channels.get(channelId);
+    channel?.input.disconnect();
+    channel?.send.disconnect();
+    this.#channels.delete(channelId);
+    this.#channelGains.delete(channelId);
+    this.#channelSends.delete(channelId);
+  }
+
   dispose(): void {
     for (const channel of this.#channels.values()) {
       channel.input.disconnect();
       channel.send.disconnect();
     }
     this.#channels.clear();
+    this.#channelGains.clear();
+    this.#channelSends.clear();
     this.#dryInput?.disconnect();
     this.#reverbInput?.disconnect();
     this.#preDelay?.disconnect();

@@ -7,7 +7,7 @@ export interface AssetDescriptor {
 }
 export interface ProjectRepository {
   list(): Promise<readonly ProjectDocument[]>;
-  load(projectId: string): Promise<ProjectDocument | undefined>;
+  load(projectId: string): Promise<unknown>;
   save(project: ProjectDocument): Promise<void>;
 }
 
@@ -23,7 +23,7 @@ export class InMemoryProjectRepository implements ProjectRepository {
     return [...this.#projects.values()].map((project) => structuredClone(project));
   }
 
-  async load(projectId: string): Promise<ProjectDocument | undefined> {
+  async load(projectId: string): Promise<unknown> {
     return this.#projects.get(projectId);
   }
 
@@ -82,7 +82,7 @@ export class IndexedDbProjectRepository implements ProjectRepository {
     return projects;
   }
 
-  async load(projectId: string): Promise<ProjectDocument | undefined> {
+  async load(projectId: string): Promise<unknown> {
     const database = await this.#databasePromise;
     const transaction = database.transaction(PROJECT_STORE_NAME, "readonly");
     const completion = transactionDone(transaction);
