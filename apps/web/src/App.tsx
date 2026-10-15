@@ -5,7 +5,7 @@ import {
   WebAudioSynth,
   type DrumSound,
 } from "@wdaw/audio-engine";
-import { isProjectDocument, midiNoteName } from "@wdaw/daw-model";
+import { midiNoteName } from "@wdaw/daw-model";
 import { IndexedDbProjectRepository } from "@wdaw/project-storage";
 import { DrumSequencer } from "./DrumSequencer";
 import { EditorGuide } from "./EditorGuide";
@@ -30,6 +30,8 @@ import { patternPlaybackMaterial, playlistPlaybackMaterial } from "./playback-ma
 import { playbackCursorClock, type PlaybackCursorScope } from "./playback-cursor";
 import { instrumentForId } from "./instrument-catalog";
 import { SidebarBrowser } from "./SidebarBrowser";
+import { useProjectPersistence } from "./use-project-persistence";
+import { useEditorShortcuts } from "./use-editor-shortcuts";
 import {
   MIN_WORKSPACE_EDITOR_WIDTH,
   WORKSPACE_RESIZE_HANDLE_WIDTH,
@@ -89,9 +91,6 @@ if (import.meta.hot) {
   });
 }
 
-type SaveStatus = "불러오는 중" | "저장 중" | "저장됨" | "저장 오류";
-type LoadFailure = "invalid" | "unavailable" | undefined;
-
 function isVelocityAdjustmentKey(key: string): boolean {
   return key === "ArrowLeft" || key === "ArrowRight"
     || key === "ArrowUp" || key === "ArrowDown"
@@ -106,13 +105,6 @@ function formatNoteLength(durationTick: number): string {
   const numerator = durationTick / divisor;
   const denominator = wholeNoteTicks / divisor;
   return numerator === 1 ? `1/${denominator}` : `${numerator}/${denominator}`;
-}
-
-function isTextEditingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement
-    || target instanceof HTMLTextAreaElement
-    || target instanceof HTMLSelectElement
-    || (target instanceof HTMLElement && target.isContentEditable);
 }
 
 function readInspectorOpen(): boolean {
@@ -159,18 +151,13 @@ export function App() {
   const activePatternIsDraft = activePatternId === draftPatternId;
   const activeInstrument = activePattern ? instrumentForId(activePattern.instrumentId) : undefined;
   const [audioStatus, setAudioStatus] = useState("소리를 들으려면 화면을 클릭하세요.");
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("불러오는 중");
-  const [storageReady, setStorageReady] = useState(false);
-  const [loadFailure, setLoadFailure] = useState<LoadFailure>(undefined);
-  const [unreadableProject, setUnreadableProject] = useState<unknown>(undefined);
+  const { storageReady, saveStatus, loadFailure, unreadableProject, saveNow, loadNow: reloadProject } = useProjectPersistence(projectRepository);
   const [backupError, setBackupError] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const [barsDraft, setBarsDraft] = useState(String(totalBars));
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(readInspectorOpen);
   const playbackTimer = useRef<number | undefined>(undefined);
-  const autoSaveTimer = useRef<number | undefined>(undefined);
-  const persistenceReady = useRef(false);
   const playbackGeneration = useRef(0);
   const playbackStarting = useRef(false);
   const glossaryButtonRef = useRef<HTMLButtonElement>(null);
@@ -193,55 +180,10 @@ export function App() {
     window.requestAnimationFrame(() => glossaryButtonRef.current?.focus());
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const project = await projectRepository.load("local-project");
-        if (!active) return;
-        if (project === undefined) {
-          await projectRepository.save(editorStateToProject(useEditorStore.getState()));
-        } else if (isProjectDocument(project)) {
-          useEditorStore.getState().loadProject(project);
-        } else {
-          setUnreadableProject(project);
-          setLoadFailure("invalid");
-          return;
-        }
-        if (!active) return;
-        persistenceReady.current = true;
-        setStorageReady(true);
-        setSaveStatus("저장됨");
-      } catch {
-        if (active) {
-          setLoadFailure("unavailable");
-          setSaveStatus("저장 오류");
-        }
-      }
-    };
-    void load();
-    const unsubscribe = useEditorStore.subscribe(() => {
-      if (!persistenceReady.current) return;
-      if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
-      if (active) setSaveStatus("저장 중");
-      autoSaveTimer.current = window.setTimeout(() => {
-        autoSaveTimer.current = undefined;
-        if (!persistenceReady.current) return;
-        void projectRepository.save(editorStateToProject(useEditorStore.getState()))
-          .then(() => { if (active) setSaveStatus("저장됨"); })
-          .catch(() => { if (active) setSaveStatus("저장 오류"); });
-      }, 450);
-    });
-    return () => {
-      active = false;
-      persistenceReady.current = false;
-      unsubscribe();
-      if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
-      autoSaveTimer.current = undefined;
-      if (playbackTimer.current !== undefined) window.clearTimeout(playbackTimer.current);
-      playbackCursorClock.stop();
-      disposeAllSynths();
-    };
+  useEffect(() => () => {
+    if (playbackTimer.current !== undefined) window.clearTimeout(playbackTimer.current);
+    playbackCursorClock.stop();
+    disposeAllSynths();
   }, []);
 
   useEffect(() => setBpmDraft(String(bpm)), [bpm]);
@@ -269,64 +211,10 @@ export function App() {
       synths.get(activePattern.id)?.setOutputGain(outputGain);
     }
   }, [activePattern?.id, activePattern?.instrumentId, activePattern?.outputGain]);
-  useEffect(() => {
-    const handleHistoryShortcut = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || isTextEditingTarget(event.target)) return;
-      const key = event.key.toLowerCase();
-      const shouldRedo = key === "y" || (key === "z" && event.shiftKey);
-      if (key !== "z" && key !== "y") return;
-      const current = useEditorStore.getState();
-      if (current.editorView === "playlist") return;
-      event.preventDefault();
-      if (shouldRedo) current.redoPatternEdit();
-      else current.undoPatternEdit();
-    };
-    window.addEventListener("keydown", handleHistoryShortcut);
-    return () => window.removeEventListener("keydown", handleHistoryShortcut);
-  }, []);
-
-  const saveNow = async () => {
-    if (!persistenceReady.current) return;
-    setSaveStatus("저장 중");
-    try {
-      await projectRepository.save(editorStateToProject(useEditorStore.getState()));
-      setSaveStatus("저장됨");
-    } catch {
-      setSaveStatus("저장 오류");
-    }
-  };
-
-  const loadNow = async () => {
-    if (!persistenceReady.current) return;
-    persistenceReady.current = false;
-    if (autoSaveTimer.current !== undefined) window.clearTimeout(autoSaveTimer.current);
-    autoSaveTimer.current = undefined;
-    setStorageReady(false);
-    setSaveStatus("불러오는 중");
-    try {
-      const project = await projectRepository.load(useEditorStore.getState().projectId);
-      if (project === undefined) {
-        persistenceReady.current = true;
-        setStorageReady(true);
-        setSaveStatus("저장 오류");
-        return;
-      }
-      if (!isProjectDocument(project)) {
-        setUnreadableProject(project);
-        setLoadFailure("invalid");
-        return;
-      }
-      stopPlayback();
-      disposeAllSynths();
-      useEditorStore.getState().loadProject(project);
-      persistenceReady.current = true;
-      setStorageReady(true);
-      setSaveStatus("저장됨");
-    } catch {
-      setLoadFailure("unavailable");
-      setSaveStatus("저장 오류");
-    }
-  };
+  const loadNow = () => reloadProject(() => {
+    stopPlayback();
+    disposeAllSynths();
+  });
 
   const downloadStoredProject = () => {
     try {
@@ -493,6 +381,8 @@ export function App() {
     }
   };
 
+  useEditorShortcuts({ onSave: saveNow, onTogglePlayback: togglePlayback, enabled: storageReady });
+
   const patternEditorView = activePattern ? editorViewForPattern(activePattern) : "piano-roll";
   const isDrumPattern = activePattern?.instrumentId === "instrument-procedural-drums";
   const selectedPitchGain = selectedNote
@@ -549,7 +439,7 @@ export function App() {
       <header className="topbar">
         <div className="brand"><span className="brand-mark">W</span><strong>WDAW</strong></div>
         <nav aria-label="주요 메뉴">
-          <button onClick={() => void saveNow()}>저장</button>
+          <button title="저장 (Ctrl/Cmd+S)" onClick={() => void saveNow()}>저장</button>
           <button onClick={() => void loadNow()}>불러오기</button>
           <button
             ref={glossaryButtonRef}
@@ -565,7 +455,7 @@ export function App() {
       </header>
 
       <section className="transport" aria-label="재생 컨트롤">
-        <button className="play-button" aria-label={isPlaying ? "일시정지" : "재생"} onClick={() => void togglePlayback()}>{isPlaying ? "Ⅱ" : "▶"}</button>
+        <button className="play-button" aria-label={isPlaying ? "재생 정지" : "재생"} title="재생 / 정지 (Space)" onClick={() => void togglePlayback()}>{isPlaying ? "■" : "▶"}</button>
         <button aria-label="정지" onClick={stopPlayback}>■</button>
         <div className="view-switcher">
           <button className={editorView === "playlist" ? "active" : ""} onClick={() => setEditorView("playlist")}>플레이리스트</button>

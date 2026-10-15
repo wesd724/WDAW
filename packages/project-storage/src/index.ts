@@ -65,42 +65,42 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 
 /** 브라우저의 IndexedDB에 프로젝트 문서를 저장하는 로컬 우선 저장소입니다. */
 export class IndexedDbProjectRepository implements ProjectRepository {
-  readonly #databasePromise: Promise<IDBDatabase>;
-
-  constructor() {
-    this.#databasePromise = this.#openDatabase();
-  }
+  #databasePromise: Promise<IDBDatabase> | undefined;
 
   async list(): Promise<readonly ProjectDocument[]> {
-    const database = await this.#databasePromise;
+    const database = await this.#database();
     const transaction = database.transaction(PROJECT_STORE_NAME, "readonly");
     const completion = transactionDone(transaction);
-    const projects = await requestResult(
-      transaction.objectStore(PROJECT_STORE_NAME).getAll() as IDBRequest<ProjectDocument[]>,
-    );
-    await completion;
+    const [projects] = await Promise.all([
+      requestResult(transaction.objectStore(PROJECT_STORE_NAME).getAll() as IDBRequest<ProjectDocument[]>),
+      completion,
+    ]);
     return projects;
   }
 
   async load(projectId: string): Promise<unknown> {
-    const database = await this.#databasePromise;
+    const database = await this.#database();
     const transaction = database.transaction(PROJECT_STORE_NAME, "readonly");
     const completion = transactionDone(transaction);
-    const project = await requestResult(
-      transaction.objectStore(PROJECT_STORE_NAME).get(projectId) as IDBRequest<
-        ProjectDocument | undefined
-      >,
-    );
-    await completion;
+    const [project] = await Promise.all([
+      requestResult(transaction.objectStore(PROJECT_STORE_NAME).get(projectId) as IDBRequest<unknown>),
+      completion,
+    ]);
     return project;
   }
 
   async save(project: ProjectDocument): Promise<void> {
-    const database = await this.#databasePromise;
+    const database = await this.#database();
     const transaction = database.transaction(PROJECT_STORE_NAME, "readwrite");
     const completion = transactionDone(transaction);
     transaction.objectStore(PROJECT_STORE_NAME).put(structuredClone(project));
     await completion;
+  }
+
+  #database(): Promise<IDBDatabase> {
+    // 첫 요청의 호출자가 실패를 처리할 수 있도록 연결을 지연한다.
+    this.#databasePromise ??= this.#openDatabase();
+    return this.#databasePromise;
   }
 
   #openDatabase(): Promise<IDBDatabase> {
