@@ -41,6 +41,9 @@ button { color: inherit; cursor: pointer; }
 .transport .bpm-control { min-width: 74px; }
 .bpm-input { width: 70px; border: 1px solid #353b49; border-radius: 4px; padding: 3px 5px; color: #d9dce8; background: #0a0d12; font-size: 13px; font-variant-numeric: tabular-nums; }
 .transport-spacer { flex: 1; }
+.history-controls { display: flex; gap: 2px; margin-left: 5px; }
+.transport .history-controls button { min-width: 34px; padding: 4px 8px; color: #cbd9eb; font-size: 17px; }
+.transport .history-controls button:disabled { opacity: .35; background: transparent; cursor: default; }
 .view-switcher { display: flex; gap: 3px; margin-left: 10px; padding: 3px; border: 1px solid #303541; border-radius: 6px; background: #0a0d12; }
 .view-switcher button { padding: 6px 10px; font-size: 12px; }
 .view-switcher button.active { color: #10131a; background: #89b4fa; }
@@ -80,10 +83,18 @@ h2 { margin: 0 0 12px; color: #aab3c4; font-size: 12px; text-transform: uppercas
 .instrument-catalog-item small { display: -webkit-box; overflow: hidden; color: #9ca6b7; font-size: 10px; line-height: 1.35; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .instrument-catalog-item b { position: absolute; top: 50%; right: 8px; color: #8bd5ca; transform: translateY(-50%); }
 .pattern-list { display: grid; gap: 4px; margin-top: 9px; }
-.pattern-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; overflow: hidden; border-left: 3px solid #c6a0f6; background: #20232e; font-size: 11px; }
+.pattern-actions { position: sticky; z-index: 1; top: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding-block: 4px; background: #141720; font-size: 11px; }
+.pattern-select-all { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.pattern-actions button { min-height: 27px; padding: 3px 6px; border: 1px solid #86506a; border-radius: 4px; color: #ffd9e6; background: #452938; }
+.pattern-actions button:disabled { opacity: .46; cursor: default; }
+.pattern-actions button:not(:disabled):hover { background: #5b3449; }
+.pattern-card { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; width: 100%; overflow: hidden; border-left: 3px solid #c6a0f6; background: #20232e; font-size: 11px; }
 .pattern-card.active { background: #2d3140; box-shadow: inset 0 0 0 1px #4a5264; }
+.pattern-card.checked { background: #372d40; box-shadow: inset 0 0 0 1px #9875af; }
 .pattern-card:focus-within { box-shadow: inset 0 0 0 1px #7183a5; }
-.pattern-card-select { display: flex; justify-content: space-between; gap: 7px; min-width: 0; border: 0; padding: 9px 7px 9px 9px; color: inherit; background: transparent; text-align: left; }
+.pattern-card-check { display: grid; place-items: center; cursor: pointer; }
+.pattern-card-check input, .pattern-select-all input { margin: 0; accent-color: #c6a0f6; cursor: pointer; }
+.pattern-card-select { display: flex; justify-content: space-between; gap: 4px; min-width: 0; border: 0; padding: 9px 5px 9px 2px; color: inherit; background: transparent; text-align: left; }
 .pattern-card-select:hover { background: rgb(255 255 255 / 4%); }
 .pattern-card span { min-width: 0; color: #81889a; }
 .pattern-card-copy { display: grid; gap: 3px; }

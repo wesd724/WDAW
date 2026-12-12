@@ -21,12 +21,10 @@ interface PaintState {
 }
 
 interface DrumSequencerProps {
-  readonly canDeletePattern: boolean;
-  readonly onDeletePattern: () => void;
   readonly onPreview: (sound: DrumSound, label: string, pitch: number) => void;
 }
 
-export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: DrumSequencerProps) {
+export function DrumSequencer({ onPreview }: DrumSequencerProps) {
   const {
     patterns,
     activePatternId,
@@ -173,7 +171,6 @@ export function DrumSequencer({ canDeletePattern, onDeletePattern, onPreview }: 
           >
             모두 지우기
           </button>
-          <button disabled={!canDeletePattern} onClick={onDeletePattern}>패턴 삭제</button>
         </div>
       </header>
       {voicePickerOpen && (

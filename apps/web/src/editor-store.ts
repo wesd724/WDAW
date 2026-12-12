@@ -22,7 +22,14 @@ import {
   drumVoicePitchesForPattern,
 } from "./drum-voices";
 import { instrumentForId, projectInstrumentDefinitions } from "./instrument-catalog";
-import { constrainPlaylistClipDrag } from "./playlist-editing";
+import { constrainPlaylistClipDrag, constrainPlaylistClipDuration } from "./playlist-editing";
+import {
+  applyPlaylistHistory,
+  EMPTY_PLAYLIST_HISTORY,
+  recordPlaylistEdit,
+  removePatternsFromPlaylistHistory,
+  type PlaylistHistory,
+} from "./playlist-history";
 
 export const PPQ = 960;
 export const MAX_BARS = 64;
@@ -252,6 +259,7 @@ export interface EditorState {
   readonly playlistTracks: readonly PlaylistTrack[];
   readonly playlistClips: readonly PlaylistClip[];
   readonly playlistBars: number;
+  readonly playlistHistory: PlaylistHistory;
   readonly activePatternId: string;
   readonly draftPatternId: string | undefined;
   readonly editorView: EditorView;
@@ -271,7 +279,7 @@ export interface EditorState {
   createPattern: (instrumentId: string) => void;
   selectPattern: (patternId: string) => void;
   renamePattern: (patternId: string, name: string) => void;
-  deletePattern: (patternId: string) => void;
+  deletePatterns: (patternIds: readonly string[]) => void;
   createPlaylistTrack: () => void;
   renamePlaylistTrack: (trackId: string, name: string) => void;
   deletePlaylistTrack: (trackId: string) => void;
@@ -286,6 +294,8 @@ export interface EditorState {
   resizePlaylistClip: (clipId: string, durationTick: number) => void;
   removePlaylistClips: (clipIds: readonly string[]) => void;
   setPlaylistBars: (bars: number) => void;
+  undoPlaylistEdit: () => void;
+  redoPlaylistEdit: () => void;
   addNote: (pitch: number, startTick: number, selectionMode: SelectionMode) => void;
   selectNotes: (noteIds: readonly string[], selectionMode: SelectionMode) => void;
   moveOrCopyNotes: (noteIds: readonly string[], deltaTick: number, deltaPitch: number, copy: boolean) => void;
@@ -349,6 +359,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   playlistTracks: initialProject.playlist.tracks,
   playlistClips: initialProject.playlist.clips,
   playlistBars: Math.ceil(initialProject.playlist.lengthTick / (PPQ * 4)),
+  playlistHistory: EMPTY_PLAYLIST_HISTORY,
   activePatternId: initialDraftPattern.id,
   draftPatternId: initialDraftPattern.id,
   editorView: "playlist",
@@ -376,6 +387,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       playlistTracks: project.playlist.tracks,
       playlistClips: project.playlist.clips,
       playlistBars: Math.max(1, Math.ceil(project.playlist.lengthTick / (PPQ * 4))),
+      playlistHistory: EMPTY_PLAYLIST_HISTORY,
       activePatternId: nextPattern.id,
       draftPatternId: draftPattern?.id,
       notes: nextPattern.notes,
@@ -438,23 +450,26 @@ export const useEditorStore = create<EditorState>((set) => ({
       ? { ...pattern, name }
       : pattern),
   })),
-  deletePattern: (patternId) => set((state) => {
+  deletePatterns: (patternIds) => set((state) => {
+    const requestedIds = new Set(patternIds);
+    const deletedIds = new Set(state.patterns
+      .filter((pattern) => pattern.id !== state.draftPatternId && requestedIds.has(pattern.id))
+      .map((pattern) => pattern.id));
+    if (deletedIds.size === 0) return state;
+
     const synchronizedPatterns = synchronizeActivePattern(state);
-    const target = synchronizedPatterns.find((pattern) => pattern.id === patternId);
-    if (!target || patternId === state.draftPatternId) return {};
-    const patterns = synchronizedPatterns.filter((pattern) => pattern.id !== patternId);
-    const next = patternId === state.activePatternId
-      ? committedPatterns(patterns, state.draftPatternId)[0]
-      : undefined;
+    const patterns = synchronizedPatterns.filter((pattern) => !deletedIds.has(pattern.id));
     const patternEditHistories = Object.fromEntries(
-      Object.entries(state.patternEditHistories).filter(([candidateId]) => candidateId !== patternId),
+      Object.entries(state.patternEditHistories).filter(([candidateId]) => !deletedIds.has(candidateId)),
     ) as PatternEditHistories;
     const baseChange = {
       patterns,
       patternEditHistories,
-      playlistClips: state.playlistClips.filter((clip) => clip.patternId !== patternId),
+      playlistClips: state.playlistClips.filter((clip) => !deletedIds.has(clip.patternId)),
+      playlistHistory: removePatternsFromPlaylistHistory(state.playlistHistory, deletedIds),
     };
-    if (patternId !== state.activePatternId) return baseChange;
+    if (!deletedIds.has(state.activePatternId)) return baseChange;
+    const next = patterns[0];
     if (next) {
       return {
         ...baseChange,
@@ -467,6 +482,7 @@ export const useEditorStore = create<EditorState>((set) => ({
         ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(next) }),
       };
     }
+    const target = synchronizedPatterns.find((pattern) => pattern.id === state.activePatternId)!;
     const draftPattern = createDraftPattern(target.instrumentId, 0);
     return {
       ...baseChange,
@@ -480,7 +496,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       ...(state.editorView === "playlist" ? {} : { editorView: editorViewForPattern(draftPattern) }),
     };
   }),
-  createPlaylistTrack: () => set((state) => ({
+  createPlaylistTrack: () => set((state) => recordPlaylistEdit(state, {
     playlistTracks: [...state.playlistTracks, {
       id: newId("track"),
       name: `트랙 ${state.playlistTracks.length + 1}`,
@@ -488,17 +504,19 @@ export const useEditorStore = create<EditorState>((set) => ({
       muted: false,
     }],
   })),
-  renamePlaylistTrack: (trackId, name) => set((state) => ({
-    playlistTracks: state.playlistTracks.map((track) => track.id === trackId ? { ...track, name } : track),
+  renamePlaylistTrack: (trackId, name) => set((state) => recordPlaylistEdit(state, {
+    playlistTracks: state.playlistTracks.map((track) => track.id === trackId && track.name !== name
+      ? { ...track, name }
+      : track),
   })),
   deletePlaylistTrack: (trackId) => set((state) => {
     if (state.playlistTracks.length <= 1) return {};
-    return {
+    return recordPlaylistEdit(state, {
       playlistTracks: state.playlistTracks.filter((track) => track.id !== trackId),
       playlistClips: state.playlistClips.filter((clip) => clip.trackId !== trackId),
-    };
+    });
   }),
-  togglePlaylistTrackMute: (trackId) => set((state) => ({
+  togglePlaylistTrackMute: (trackId) => set((state) => recordPlaylistEdit(state, {
     playlistTracks: state.playlistTracks.map((track) => track.id === trackId
       ? { ...track, muted: !track.muted }
       : track),
@@ -510,18 +528,21 @@ export const useEditorStore = create<EditorState>((set) => ({
       if (!state.playlistTracks.some((track) => track.id === trackId)) return {};
       const patterns = synchronizeActivePattern(state);
       const pattern = patterns.find((candidate) => candidate.id === state.activePatternId);
-      if (!pattern) return {};
-      const maximumStart = Math.max(0, state.playlistBars * PPQ * 4 - pattern.lengthTick);
+      if (!pattern || pattern.lengthTick <= 0 || !Number.isFinite(startTick)) return {};
+      const ticksPerBar = PPQ * 4;
+      const playlistBars = Math.max(state.playlistBars, Math.min(MAX_BARS, patternBars(pattern)));
+      const durationTick = Math.min(playlistBars * ticksPerBar, pattern.lengthTick);
+      const maximumStart = playlistBars * ticksPerBar - durationTick;
       const clip: PlaylistClip = {
         kind: "pattern",
         id: newId("clip"),
         trackId,
         patternId: pattern.id,
         startTick: Math.max(0, Math.min(maximumStart, startTick)),
-        durationTick: pattern.lengthTick,
+        durationTick,
       };
       placedClipId = clip.id;
-      return { patterns, playlistClips: [...state.playlistClips, clip] };
+      return { patterns, ...recordPlaylistEdit(state, { playlistBars, playlistClips: [...state.playlistClips, clip] }) };
     });
     return placedClipId;
   },
@@ -551,11 +572,11 @@ export const useEditorStore = create<EditorState>((set) => ({
           };
         });
         affectedClipIds = copies.map((clip) => clip.id);
-        return { playlistClips: [...state.playlistClips, ...copies] };
+        return recordPlaylistEdit(state, { playlistClips: [...state.playlistClips, ...copies] });
       }
       affectedClipIds = selectedClips.map((clip) => clip.id);
       if (safeDelta.tick === 0 && safeDelta.track === 0) return {};
-      return {
+      return recordPlaylistEdit(state, {
         playlistClips: state.playlistClips.map((clip) => {
           if (!selectedIds.has(clip.id)) return clip;
           const sourceTrackIndex = trackIds.indexOf(clip.trackId);
@@ -565,7 +586,7 @@ export const useEditorStore = create<EditorState>((set) => ({
             startTick: clip.startTick + safeDelta.tick,
           };
         }),
-      };
+      });
     });
     return affectedClipIds;
   },
@@ -580,22 +601,23 @@ export const useEditorStore = create<EditorState>((set) => ({
       pattern.lengthTick,
       state.playlistBars * PPQ * 4 - clip.startTick,
     );
-    const safeDuration = Math.max(
-      snapTick,
-      Math.min(maximumDuration, Math.round(durationTick / snapTick) * snapTick),
-    );
+    if (!Number.isFinite(durationTick) || maximumDuration <= 0) return {};
+    const safeDuration = constrainPlaylistClipDuration(durationTick, snapTick, maximumDuration);
+    if (safeDuration === clip.durationTick) return {};
     return {
       patterns,
-      playlistClips: state.playlistClips.map((candidate) => candidate.id === clipId
-        ? { ...candidate, durationTick: safeDuration }
-        : candidate),
+      ...recordPlaylistEdit(state, {
+        playlistClips: state.playlistClips.map((candidate) => candidate.id === clipId
+          ? { ...candidate, durationTick: safeDuration }
+          : candidate),
+      }),
     };
   }),
   removePlaylistClips: (clipIds) => set((state) => {
     const removedIds = new Set(clipIds);
-    return {
+    return recordPlaylistEdit(state, {
       playlistClips: state.playlistClips.filter((clip) => !removedIds.has(clip.id)),
-    };
+    });
   }),
   setPlaylistBars: (bars) => set((state) => {
     const latestClipTick = state.playlistClips.reduce(
@@ -603,8 +625,10 @@ export const useEditorStore = create<EditorState>((set) => ({
       0,
     );
     const minimumBars = Math.max(1, Math.ceil(latestClipTick / (PPQ * 4)));
-    return { playlistBars: Math.max(minimumBars, clamp(bars, 1, MAX_BARS)) };
+    return recordPlaylistEdit(state, { playlistBars: Math.max(minimumBars, clamp(bars, 1, MAX_BARS)) });
   }),
+  undoPlaylistEdit: () => set((state) => applyPlaylistHistory(state.playlistHistory, "undo")),
+  redoPlaylistEdit: () => set((state) => applyPlaylistHistory(state.playlistHistory, "redo")),
 
   addNote: (pitch, startTick, selectionMode) => set((state) => {
     const note: NoteEvent = {

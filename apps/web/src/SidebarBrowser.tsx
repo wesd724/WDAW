@@ -1,12 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InstrumentBrowser } from "./InstrumentBrowser";
 import { PatternBrowser } from "./PatternBrowser";
 import { committedPatterns, useEditorStore } from "./editor-store";
 
 type BrowserTab = "instruments" | "patterns";
 
-export function SidebarBrowser() {
+interface SidebarBrowserProps {
+  readonly onDeletePatterns: (patternIds: readonly string[]) => boolean;
+}
+
+export function SidebarBrowser({ onDeletePatterns }: SidebarBrowserProps) {
   const [tab, setTab] = useState<BrowserTab>("instruments");
+  const instrumentsTab = useRef<HTMLButtonElement>(null);
   const { editorView, patterns, draftPatternId } = useEditorStore();
   const hasCommittedPatterns = committedPatterns(patterns, draftPatternId).length > 0;
   const activeTab = hasCommittedPatterns ? tab : "instruments";
@@ -19,6 +24,7 @@ export function SidebarBrowser() {
     <aside id="browser-panel" className="browser-panel">
       <div className="browser-tabs" role="tablist" aria-label="사이드바 브라우저">
         <button
+          ref={instrumentsTab}
           role="tab"
           aria-selected={activeTab === "instruments"}
           className={activeTab === "instruments" ? "active" : ""}
@@ -38,7 +44,12 @@ export function SidebarBrowser() {
         </button>
       </div>
       <div role="tabpanel">
-        {activeTab === "instruments" ? <InstrumentBrowser /> : <PatternBrowser />}
+        {activeTab === "instruments" ? <InstrumentBrowser /> : (
+          <PatternBrowser
+            onDeletePatterns={onDeletePatterns}
+            onEmpty={() => instrumentsTab.current?.focus()}
+          />
+        )}
       </div>
       {activeTab === "patterns" && <p className="empty-hint">
         {editorView === "playlist"

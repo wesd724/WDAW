@@ -7,6 +7,11 @@ export interface PlaylistClipDragDelta {
   readonly track: number;
 }
 
+/** 스냅 한 칸보다 빈 공간이 짧으면 실제 재생 경계를 우선합니다. */
+export function constrainPlaylistClipDuration(requested: number, snapTick: number, maximum: number): number {
+  return Math.min(maximum, Math.max(snapTick, Math.round(requested / snapTick) * snapTick));
+}
+
 export function mergeIdSelection(
   currentIds: readonly string[],
   incomingIds: readonly string[],

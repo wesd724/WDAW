@@ -31,7 +31,7 @@ import { playbackCursorClock, type PlaybackCursorScope } from "./playback-cursor
 import { instrumentForId } from "./instrument-catalog";
 import { SidebarBrowser } from "./SidebarBrowser";
 import { useProjectPersistence } from "./use-project-persistence";
-import { useEditorShortcuts } from "./use-editor-shortcuts";
+import { runEditorHistory, useEditorShortcuts } from "./use-editor-shortcuts";
 import {
   MIN_WORKSPACE_EDITOR_WIDTH,
   WORKSPACE_RESIZE_HANDLE_WIDTH,
@@ -135,7 +135,7 @@ export function App() {
     playlistBars,
     clearAllNotes: clearAllNotesInStore,
     clearSustainEvents,
-    deletePattern,
+    deletePatterns,
     setProjectName,
     setEditorView,
     setInputVelocity,
@@ -148,6 +148,9 @@ export function App() {
     setPlaying,
   } = state;
   const activePattern = patterns.find((pattern) => pattern.id === activePatternId);
+  const patternHistory = state.patternEditHistories[activePatternId];
+  const editHistory = editorView === "playlist" ? state.playlistHistory : patternHistory;
+  const isEditing = editorView !== "playlist" && patternHistory?.transactionStart !== undefined;
   const activePatternIsDraft = activePatternId === draftPatternId;
   const activeInstrument = activePattern ? instrumentForId(activePattern.instrumentId) : undefined;
   const [audioStatus, setAudioStatus] = useState("소리를 들으려면 화면을 클릭하세요.");
@@ -389,12 +392,21 @@ export function App() {
     ? activePattern?.pitchGains?.[String(selectedNote.pitch)] ?? 1
     : undefined;
 
-  const deleteActivePattern = () => {
-    if (!activePattern || activePatternIsDraft) return;
-    if (!window.confirm(`'${activePattern.name}'과 배치된 클립을 삭제할까요?`)) return;
+  const deleteSelectedPatterns = (patternIds: readonly string[]): boolean => {
+    const current = useEditorStore.getState();
+    const selectedIds = new Set(patternIds);
+    const targets = current.patterns.filter((pattern) =>
+      pattern.id !== current.draftPatternId && selectedIds.has(pattern.id));
+    if (targets.length === 0) return false;
+    const deletedIds = new Set(targets.map((pattern) => pattern.id));
+    const clipCount = current.playlistClips.filter((clip) => deletedIds.has(clip.patternId)).length;
+    const targetLabel = targets.length === 1 ? `‘${targets[0]!.name}’ 패턴` : `선택한 패턴 ${targets.length}개`;
+    const clipWarning = clipCount > 0 ? `\n플레이리스트 클립 ${clipCount}개도 함께 삭제됩니다.` : "";
+    if (!window.confirm(`${targetLabel}을 삭제할까요?${clipWarning}\n패턴 삭제는 실행 취소할 수 없습니다.`)) return false;
     stopPlayback();
-    deletePattern(activePattern.id);
-    disposeSynthForPattern(activePattern.id);
+    deletePatterns([...deletedIds]);
+    for (const id of deletedIds) disposeSynthForPattern(id);
+    return true;
   };
 
   const updateBpmDraft = (value: string) => {
@@ -464,6 +476,22 @@ export function App() {
           </button>
         </div>
         <label className="bpm-control">BPM<input className="bpm-input" type="number" min="30" max="300" value={bpmDraft} onChange={(event) => updateBpmDraft(event.currentTarget.value)} onBlur={() => setBpmDraft(String(bpm))} /></label>
+        <div className="history-controls" role="group" aria-label="현재 편집기의 변경 기록">
+          <button
+            type="button"
+            aria-label="실행 취소"
+            title="실행 취소 (Ctrl/Cmd+Z)"
+            disabled={isEditing || !editHistory?.undo.length}
+            onClick={() => runEditorHistory("undo")}
+          >↶</button>
+          <button
+            type="button"
+            aria-label="다시 실행"
+            title="다시 실행 (Ctrl/Cmd+Shift+Z 또는 Ctrl/Cmd+Y)"
+            disabled={isEditing || !editHistory?.redo.length}
+            onClick={() => runEditorHistory("redo")}
+          >↷</button>
+        </div>
         <div className="transport-spacer" />
         <button
           className={inspectorOpen ? 'inspector-toggle active' : 'inspector-toggle'}
@@ -484,7 +512,7 @@ export function App() {
             : `${browserWidth}px ${WORKSPACE_RESIZE_HANDLE_WIDTH}px minmax(${MIN_WORKSPACE_EDITOR_WIDTH}px, 1fr)`,
         }}
       >
-        <SidebarBrowser />
+        <SidebarBrowser onDeletePatterns={deleteSelectedPatterns} />
         <WorkspacePanelResizeHandle
           side="browser"
           value={browserWidth}
@@ -496,8 +524,6 @@ export function App() {
 
         {editorView === "playlist" ? <PlaylistEditor /> : editorView === "drum-sequencer" ? (
           <DrumSequencer
-            canDeletePattern={!activePatternIsDraft}
-            onDeletePattern={deleteActivePattern}
             onPreview={triggerDrum}
           />
         ) : (
@@ -524,7 +550,6 @@ export function App() {
                 >
                   노트 모두 지우기
                 </button>
-                <button disabled={activePatternIsDraft} onClick={deleteActivePattern}>패턴 삭제</button>
               </div>
             </header>
             <div className="canvas-frame"><PianoRollCanvas previewNote={previewNote} /></div>

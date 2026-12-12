@@ -20,6 +20,7 @@ import { instrumentForId } from "./instrument-catalog";
 import { EditorGuide } from "./EditorGuide";
 import {
   constrainPlaylistClipDrag,
+  constrainPlaylistClipDuration,
   mergeIdSelection,
 } from "./playlist-editing";
 import { PlaybackPlayhead } from "./PlaybackPlayhead";
@@ -335,9 +336,9 @@ export function PlaylistEditor() {
         pattern?.lengthTick ?? current.originDurationTick,
         totalTicks - current.originStartTick,
       );
-      const durationTick = Math.max(
-        snapTick,
-        Math.min(maximumDuration, current.originDurationTick + requestedDeltaTick),
+      if (maximumDuration <= 0) return;
+      const durationTick = constrainPlaylistClipDuration(
+        current.originDurationTick + requestedDeltaTick, snapTick, maximumDuration,
       );
       const moved = current.moved || Math.abs(event.clientX - current.originClientX) >= DRAG_THRESHOLD_PX;
       updateClipDrag({ ...current, durationTick, moved });
@@ -439,7 +440,7 @@ export function PlaylistEditor() {
           <div className="editor-title-row">
             <strong>플레이리스트</strong>
             <EditorGuide label="플레이리스트 조작 도움말">
-              클릭·Ctrl/Cmd·Shift 또는 빈 영역 드래그로 클립을 선택합니다. 선택한 클립을 드래그해 이동하거나 Ctrl/Cmd와 함께 드래그해 복사할 수 있습니다. 우클릭으로 삭제하고, 마디 눈금 위에서 휠을 돌려 가로 배율을 조절합니다.
+              클릭·Ctrl/Cmd·Shift 또는 빈 영역 드래그로 클립을 선택합니다. 드래그로 이동하고 Ctrl/Cmd와 함께 드래그해 복사합니다. 우클릭으로 삭제하고 Ctrl/Cmd+Z로 되돌립니다. 마디 눈금 위에서 휠을 돌리면 가로 배율이 바뀝니다.
             </EditorGuide>
           </div>
           <span>패턴을 트랙에 배치해 곡을 구성합니다.</span>
@@ -494,8 +495,19 @@ export function PlaylistEditor() {
               type="number"
               min="1"
               max={MAX_BARS}
-              value={playlistBars}
-              onChange={(event) => setPlaylistBars(event.currentTarget.valueAsNumber)}
+              key={playlistBars}
+              defaultValue={playlistBars}
+              onBlur={(event) => {
+                const input = event.currentTarget;
+                if (Number.isFinite(input.valueAsNumber)) setPlaylistBars(input.valueAsNumber);
+                input.value = String(useEditorStore.getState().playlistBars);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") event.currentTarget.blur();
+                if (event.key === "Escape") event.currentTarget.value = String(playlistBars);
+                if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+              }}
             />
           </label>
           <button onClick={createPlaylistTrack}>＋ 트랙</button>
@@ -563,16 +575,25 @@ export function PlaylistEditor() {
                   <div className="playlist-track-header" style={{ width: TRACK_HEADER_WIDTH }}>
                     <button
                       className={track.muted ? "mute active" : "mute"}
+                      aria-label={`트랙 음소거 · ${track.name}`}
                       aria-pressed={track.muted}
                       onClick={() => togglePlaylistTrackMute(track.id)}
                     >M</button>
                     <input
-                      value={track.name}
+                      key={track.name}
+                      defaultValue={track.name}
                       aria-label="트랙 이름"
-                      onChange={(event) => renamePlaylistTrack(track.id, event.currentTarget.value)}
+                      onBlur={(event) => renamePlaylistTrack(track.id, event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") event.currentTarget.blur();
+                        if (event.key === "Escape") event.currentTarget.value = track.name;
+                        if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+                      }}
                     />
                     <button
                       className="remove-track"
+                      aria-label={`트랙 삭제 · ${track.name}`}
                       disabled={playlistTracks.length <= 1}
                       title="트랙과 트랙 위의 클립 삭제"
                       onClick={() => deletePlaylistTrack(track.id)}

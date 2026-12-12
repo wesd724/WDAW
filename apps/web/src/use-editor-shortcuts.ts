@@ -1,6 +1,17 @@
 import { useEffect, useRef } from "react";
 import { useEditorStore } from "./editor-store";
 
+export function runEditorHistory(direction: "undo" | "redo"): void {
+  const state = useEditorStore.getState();
+  if (state.editorView === "playlist") {
+    if (direction === "undo") state.undoPlaylistEdit();
+    else state.redoPlaylistEdit();
+  } else {
+    if (direction === "undo") state.undoPatternEdit();
+    else state.redoPatternEdit();
+  }
+}
+
 interface EditorShortcuts {
   readonly enabled: boolean;
   readonly onSave: () => Promise<boolean>;
@@ -34,11 +45,8 @@ export function useEditorShortcuts(shortcuts: EditorShortcuts): void {
       }
       if (isTextEditingTarget(target)) return;
       if (command && (key === "z" || key === "y")) {
-        const state = useEditorStore.getState();
-        if (state.editorView === "playlist") return;
         event.preventDefault();
-        if (key === "y" || event.shiftKey) state.redoPatternEdit();
-        else state.undoPatternEdit();
+        runEditorHistory(key === "y" || event.shiftKey ? "redo" : "undo");
         return;
       }
       if (key !== " " || command || event.shiftKey) return;
