@@ -1,6 +1,9 @@
+import { CYMBAL_BANDS, CYMBAL_PROFILES, type CymbalProfile } from "./cymbal-profiles";
 import { ticksToSeconds } from "./time";
 import type { DrumSound, PlayableDrumHit } from "./drum-types";
 import type { WebAudioMasterBus } from "./master-bus";
+
+const drumNoiseBuffers = new WeakMap<BaseAudioContext, AudioBuffer>();
 
 interface ChokableHat {
   readonly gain: GainNode;
@@ -88,7 +91,7 @@ export class WebAudioDrumSynth {
 
   #triggerAt(context: AudioContext, sound: DrumSound, startTime: number, strength: number): number {
     switch (sound) {
-      case "acoustic-bass-drum": this.#kick(context, startTime, strength, 125, 42, 0.56); return 0.56;
+      case "acoustic-bass-drum": this.#membrane(context, startTime, strength, 54, 0.39, 0.22, 0.56, 0.17, 1_600); return 0.39;
       case "kick": this.#kick(context, startTime, strength, 155, 47, 0.5); return 0.5;
       case "side-stick": this.#stick(context, startTime, strength, 920, 0.09); return 0.09;
       case "snare": this.#snare(context, startTime, strength, false); return 0.28;
@@ -102,17 +105,17 @@ export class WebAudioDrumSynth {
       case "open-hat": this.#hat(context, startTime, strength, 0.72, 9_200, false); return 0.72;
       case "low-mid-tom": this.#tom(context, startTime, strength, 205, 115, 0.43); return 0.43;
       case "high-mid-tom": this.#tom(context, startTime, strength, 245, 140, 0.39); return 0.39;
-      case "crash-1": this.#metal(context, startTime, strength, [2_870, 4_210, 5_630, 7_480, 9_310, 11_740, 13_960], 1.5, 2_500, 0.2); return 1.5;
+      case "crash-1":
+      case "crash-2":
+      case "ride-1":
+      case "ride-2":
+      case "ride-bell":
+      case "china-cymbal":
+      case "splash-cymbal": return this.#cymbal(context, startTime, strength, CYMBAL_PROFILES[sound]);
       case "high-tom": this.#tom(context, startTime, strength, 295, 175, 0.35); return 0.35;
-      case "ride-1": this.#metal(context, startTime, strength, [2_450, 3_690, 5_220, 7_110, 9_470, 12_300], 1.85, 2_200, 0.12); return 1.85;
-      case "china-cymbal": this.#metal(context, startTime, strength, [1_850, 2_860, 4_210, 6_370, 8_700, 11_200], 1.4, 1_500, 0.22); return 1.4;
-      case "ride-bell": this.#bell(context, startTime, strength, [920, 1_471, 2_231], 0.95, 0.3); return 0.95;
       case "tambourine": this.#tambourine(context, startTime, strength); return 0.48;
-      case "splash-cymbal": this.#metal(context, startTime, strength, [3_900, 5_600, 7_600, 10_100, 13_200], 0.72, 3_300, 0.18); return 0.72;
       case "cowbell": this.#cowbell(context, startTime, strength); return 0.48;
-      case "crash-2": this.#metal(context, startTime, strength, [2_630, 3_890, 5_370, 7_260, 9_720, 12_580, 14_610], 1.72, 2_300, 0.21); return 1.72;
       case "vibraslap": this.#vibraslap(context, startTime, strength); return 0.72;
-      case "ride-2": this.#metal(context, startTime, strength, [2_720, 4_030, 5_680, 7_730, 10_250, 13_100], 1.95, 2_400, 0.12); return 1.95;
       case "high-bongo": this.#skinDrum(context, startTime, strength, 330, 0.25, 0.72); return 0.25;
       case "low-bongo": this.#skinDrum(context, startTime, strength, 250, 0.32, 0.75); return 0.32;
       case "mute-high-conga": this.#skinDrum(context, startTime, strength, 305, 0.23, 0.86); return 0.23;
@@ -189,8 +192,9 @@ export class WebAudioDrumSynth {
       const partialGain = context.createGain();
       oscillator.type = "sine";
       oscillator.frequency.setValueAtTime(startFrequency * ratio, startTime);
-      oscillator.frequency.exponentialRampToValueAtTime(endFrequency * ratio, startTime + duration * 0.24);
-      partialGain.gain.value = index === 0 ? 1 : 0.16;
+      oscillator.frequency.setTargetAtTime(endFrequency * ratio, startTime, 0.016 + strength * 0.008);
+      partialGain.gain.setValueAtTime(index === 0 ? 1 : 0.09 + 0.11 * strength, startTime);
+      if (index > 0) partialGain.gain.setTargetAtTime(0.004, startTime, 0.035);
       oscillator.connect(partialGain);
       partialGain.connect(bodyGain);
       this.#track(oscillator);
@@ -201,16 +205,16 @@ export class WebAudioDrumSynth {
     const click = context.createBufferSource();
     const clickFilter = context.createBiquadFilter();
     const clickGain = context.createGain();
-    click.buffer = this.#noiseBuffer(context, 0.075);
+    this.#prepareNoise(context, click);
     clickFilter.type = "highpass";
-    clickFilter.frequency.value = 2_200;
+    clickFilter.frequency.value = 1_500 + 1_350 * strength;
     clickGain.gain.setValueAtTime(Math.max(0.0001, 0.14 * strength), startTime);
     clickGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.075);
     click.connect(clickFilter);
     clickFilter.connect(clickGain);
     clickGain.connect(this.#destination(context));
     this.#track(click);
-    click.start(startTime);
+    this.#startNoise(click, startTime, 0.075);
     oscillators[0]?.oscillator.addEventListener("ended", () => {
       for (const partial of oscillators) {
         partial.oscillator.disconnect();
@@ -230,11 +234,12 @@ export class WebAudioDrumSynth {
     const noise = context.createBufferSource();
     const noiseFilter = context.createBiquadFilter();
     const noiseGain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, duration);
-    noiseFilter.type = electronic ? "bandpass" : "highpass";
-    noiseFilter.frequency.value = electronic ? 2_100 : 1_300;
+    this.#prepareNoise(context, noise);
+    noiseFilter.type = "bandpass";
+    noiseFilter.frequency.value = electronic ? 2_100 : 1_650 + 1_500 * strength;
     noiseFilter.Q.value = electronic ? 1.4 : 0.7;
-    noiseGain.gain.setValueAtTime(Math.max(0.0001, (electronic ? 0.68 : 0.55) * strength), startTime);
+    noiseGain.gain.setValueAtTime(0.0001, startTime);
+    noiseGain.gain.linearRampToValueAtTime((electronic ? 0.68 : 0.64) * strength, startTime + (electronic ? 0.001 : 0.006));
     noiseGain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.86);
     noise.connect(noiseFilter);
     noiseFilter.connect(noiseGain);
@@ -244,14 +249,15 @@ export class WebAudioDrumSynth {
     bodyGain.gain.setValueAtTime(Math.max(0.0001, (electronic ? 0.2 : 0.27) * strength), startTime);
     bodyGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.24);
     bodyGain.connect(this.#destination(context));
-    const bodyFrequencies = electronic ? [245, 490] : [212, 326];
+    const bodyFrequencies = electronic ? [245, 490] : [184, 292, 385, 494];
     const bodies = bodyFrequencies.map((frequency, index) => {
       const oscillator = context.createOscillator();
       const partialGain = context.createGain();
       oscillator.type = electronic && index === 0 ? "square" : "sine";
       oscillator.frequency.setValueAtTime(frequency, startTime);
-      if (index === 0) oscillator.frequency.exponentialRampToValueAtTime(electronic ? 175 : 178, startTime + 0.15);
-      partialGain.gain.value = index === 0 ? 0.72 : 0.28;
+      if (electronic && index === 0) oscillator.frequency.exponentialRampToValueAtTime(175, startTime + 0.15);
+      partialGain.gain.setValueAtTime((electronic ? [0.72, 0.28] : [0.74, 0.32, 0.19, 0.09])[index]!, startTime);
+      if (!electronic) partialGain.gain.setTargetAtTime(0.0001, startTime, 0.105 / (1 + index * 0.65));
       oscillator.connect(partialGain);
       partialGain.connect(bodyGain);
       this.#track(oscillator);
@@ -261,7 +267,7 @@ export class WebAudioDrumSynth {
     });
 
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, duration);
     noise.onended = () => { noise.disconnect(); noiseFilter.disconnect(); noiseGain.disconnect(); };
     bodies[0]?.oscillator.addEventListener("ended", () => {
       for (const body of bodies) {
@@ -285,11 +291,11 @@ export class WebAudioDrumSynth {
     const highpass = context.createBiquadFilter();
     const bandpass = context.createBiquadFilter();
     const gain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, duration);
+    this.#prepareNoise(context, noise);
     highpass.type = "highpass";
-    highpass.frequency.value = 6_500;
+    highpass.frequency.value = 4_600 + 1_500 * strength;
     bandpass.type = "bandpass";
-    bandpass.frequency.value = centerFrequency;
+    bandpass.frequency.value = Math.min(context.sampleRate * 0.45, centerFrequency * (0.87 + 0.13 * strength));
     bandpass.Q.value = 0.75;
     gain.gain.setValueAtTime(Math.max(0.0001, 0.34 * strength), startTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.92);
@@ -302,7 +308,8 @@ export class WebAudioDrumSynth {
       const metalGain = context.createGain();
       oscillator.type = "sine";
       oscillator.frequency.value = frequency;
-      metalGain.gain.value = 0.58 / Math.max(1, metalFrequencies.length);
+      metalGain.gain.setValueAtTime(0.35 / Math.max(1, metalFrequencies.length), startTime);
+      metalGain.gain.setTargetAtTime(0.001, startTime, duration * 0.22);
       oscillator.connect(metalGain);
       metalGain.connect(bandpass);
       this.#track(oscillator);
@@ -315,7 +322,7 @@ export class WebAudioDrumSynth {
     const hat: ChokableHat = { gain };
     if (!chokeOpenHat) this.#openHats.add(hat);
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, duration);
     noise.onended = () => {
       this.#openHats.delete(hat);
       noise.disconnect();
@@ -345,55 +352,128 @@ export class WebAudioDrumSynth {
     endFrequency: number,
     duration: number,
   ): void {
-    const gain = context.createGain();
-    gain.gain.setValueAtTime(Math.max(0.0001, 0.72 * strength), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.96);
-    gain.connect(this.#destination(context));
-    const oscillators = [1, 1.51].map((ratio, index) => {
+    this.#membrane(context, startTime, strength, endFrequency, duration,
+      (startFrequency / endFrequency - 1) * 0.19, 0.59, 0.22, 2_300);
+  }
+
+  #membrane(
+    context: AudioContext,
+    startTime: number,
+    strength: number,
+    frequency: number,
+    duration: number,
+    bend: number,
+    bodyLevel: number,
+    strikeLevel: number,
+    strikeFrequency: number,
+  ): void {
+    const modes = [
+      { ratio: 1, level: 0.77, decay: 0.96 },
+      { ratio: 1.59, level: 0.32, decay: 0.71 },
+      { ratio: 2.14, level: 0.19, decay: 0.49 },
+      { ratio: 2.30, level: 0.12, decay: 0.32 },
+    ];
+    for (const [index, mode] of modes.entries()) {
       const oscillator = context.createOscillator();
-      const partialGain = context.createGain();
-      oscillator.type = "sine";
-      oscillator.frequency.setValueAtTime(startFrequency * ratio, startTime);
-      oscillator.frequency.exponentialRampToValueAtTime(endFrequency * ratio, startTime + duration * 0.7);
-      partialGain.gain.value = index === 0 ? 0.88 : 0.12;
-      oscillator.connect(partialGain);
-      partialGain.connect(gain);
+      const gain = context.createGain();
+      const resonance = frequency * mode.ratio;
+      oscillator.frequency.setValueAtTime(resonance * (1 + bend * strength / (1 + 0.25 * index)), startTime);
+      oscillator.frequency.exponentialRampToValueAtTime(resonance, startTime + duration * 0.15);
+      const peak = bodyLevel * strength * mode.level * (index === 0 ? 1 : 0.45 + 0.55 * strength);
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.linearRampToValueAtTime(peak, startTime + 0.0017);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * mode.decay);
+      oscillator.connect(gain);
+      gain.connect(this.#destination(context));
       this.#track(oscillator);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
       oscillator.start(startTime);
-      oscillator.stop(startTime + duration);
-      return { oscillator, partialGain };
-    });
-    this.#noiseBurst(context, startTime, strength * 0.18, Math.min(0.07, duration), 2_400);
-    oscillators[0]?.oscillator.addEventListener("ended", () => {
-      for (const partial of oscillators) {
-        partial.oscillator.disconnect();
-        partial.partialGain.disconnect();
-      }
-      gain.disconnect();
-    });
+      oscillator.stop(startTime + duration * mode.decay);
+    }
+    this.#noiseBurst(context, startTime, strength * strikeLevel, 0.034, strikeFrequency * (0.78 + 0.22 * strength));
   }
 
   #clap(context: AudioContext, startTime: number, strength: number): void {
     const noise = context.createBufferSource();
     const bandpass = context.createBiquadFilter();
     const gain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, 0.38);
+    this.#prepareNoise(context, noise);
     bandpass.type = "bandpass";
     bandpass.frequency.value = 1_650;
     bandpass.Q.value = 0.65;
     gain.gain.setValueAtTime(0.0001, startTime);
-    for (const offset of [0, 0.027, 0.054]) {
-      gain.gain.setValueAtTime(Math.max(0.0001, 0.48 * strength), startTime + offset);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + offset + 0.014);
+    for (const [offset, level] of [[0, 0.54], [0.013, 0.43], [0.032, 0.36]] as const) {
+      gain.gain.setValueAtTime(level * strength, startTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + offset + 0.009);
     }
-    gain.gain.setValueAtTime(Math.max(0.0001, 0.3 * strength), startTime + 0.072);
+    gain.gain.setValueAtTime(Math.max(0.0001, 0.23 * strength), startTime + 0.05);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.32);
     noise.connect(bandpass);
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, 0.38);
     noise.onended = () => { noise.disconnect(); bandpass.disconnect(); gain.disconnect(); };
+  }
+
+  #cymbal(context: AudioContext, startTime: number, strength: number, profile: CymbalProfile): number {
+    const noise = context.createBufferSource();
+    const output = context.createGain();
+    const stop = startTime + profile.duration;
+    const fadeStart = stop - Math.min(0.3, profile.duration * 0.16);
+    const nodes: AudioNode[] = [output];
+    this.#prepareNoise(context, noise);
+    output.gain.setValueAtTime(profile.level * strength ** 1.15, startTime);
+    output.gain.setValueAtTime(profile.level * strength ** 1.15, fadeStart);
+    output.gain.linearRampToValueAtTime(0, stop);
+    output.connect(this.#destination(context));
+    for (const [index, [low, high]] of CYMBAL_BANDS.entries()) {
+      const upper = Math.min(high, context.sampleRate * 0.45);
+      if (upper <= low) continue;
+      const center = Math.sqrt(low * upper);
+      const filter = context.createBiquadFilter();
+      const slope = context.createBiquadFilter();
+      const gain = context.createGain();
+      const tau = profile.decaySeconds[index]! * (0.78 + 0.22 * strength);
+      const brightness = (0.45 + 0.55 * strength) ** (index / 2);
+      const initial = 10 ** (profile.levelsDb[index]! / 20) * brightness * Math.exp(0.08 / tau)
+        * Math.sqrt(2_000 / (upper - low));
+      for (const section of [filter, slope]) {
+        section.type = "bandpass";
+        section.frequency.value = center;
+        section.Q.value = center / (upper - low) * 1.15;
+      }
+      gain.gain.setValueAtTime(initial * 0.2, startTime);
+      gain.gain.linearRampToValueAtTime(initial, startTime + 0.012 + (5 - index) * 0.002);
+      gain.gain.setTargetAtTime(0, startTime + 0.026, tau);
+      noise.connect(filter);
+      filter.connect(slope);
+      slope.connect(gain);
+      gain.connect(output);
+      nodes.push(filter, slope, gain);
+    }
+    for (const [index, frequency] of profile.modes.entries()) {
+      if (frequency >= context.sampleRate * 0.45) continue;
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const band = CYMBAL_BANDS.findIndex(([, high]) => frequency < high);
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(profile.modeLevel / Math.sqrt(index + 1), startTime);
+      gain.gain.setTargetAtTime(0, startTime, profile.decaySeconds[Math.max(0, band)]!);
+      oscillator.connect(gain);
+      gain.connect(output);
+      this.#track(oscillator);
+      oscillator.start(startTime);
+      oscillator.stop(stop);
+      nodes.push(oscillator, gain);
+    }
+    this.#track(noise);
+    this.#startNoise(noise, startTime, profile.duration);
+    noise.addEventListener("ended", () => {
+      noise.disconnect();
+      nodes.forEach((node) => node.disconnect());
+    }, { once: true });
+    return profile.duration;
   }
 
   #metal(
@@ -421,7 +501,8 @@ export class WebAudioDrumSynth {
       oscillator.type = "sine";
       oscillator.frequency.value = frequency;
       oscillator.detune.value = index * 7 - 16;
-      partialGain.gain.value = 0.58 / Math.sqrt(index + 1);
+      partialGain.gain.setValueAtTime(0.39 / Math.sqrt(index + 1), startTime);
+      partialGain.gain.setTargetAtTime(0.0001, startTime, duration * (0.34 - 0.026 * index));
       oscillator.connect(partialGain);
       partialGain.connect(highpass);
       this.#track(oscillator);
@@ -431,12 +512,13 @@ export class WebAudioDrumSynth {
     });
     const wash = context.createBufferSource();
     const washGain = context.createGain();
-    wash.buffer = this.#noiseBuffer(context, duration);
-    washGain.gain.value = 0.35;
+    this.#prepareNoise(context, wash);
+    washGain.gain.setValueAtTime(0.11, startTime);
+    washGain.gain.linearRampToValueAtTime(0.66, startTime + Math.min(0.025, duration * 0.04));
     wash.connect(washGain);
     washGain.connect(highpass);
     this.#track(wash);
-    wash.start(startTime);
+    this.#startNoise(wash, startTime, duration);
     (oscillators[0]?.oscillator ?? wash).addEventListener("ended", () => {
       for (const partial of oscillators) {
         partial.oscillator.disconnect();
@@ -457,20 +539,8 @@ export class WebAudioDrumSynth {
     duration: number,
     endRatio: number,
   ): void {
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(frequency * 1.08, startTime);
-    oscillator.frequency.exponentialRampToValueAtTime(frequency * endRatio, startTime + duration * 0.75);
-    gain.gain.setValueAtTime(Math.max(0.0001, 0.58 * strength), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.95);
-    oscillator.connect(gain);
-    gain.connect(this.#destination(context));
-    this.#track(oscillator);
-    oscillator.start(startTime);
-    oscillator.stop(startTime + duration);
-    oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
-    this.#noiseBurst(context, startTime, strength * 0.22, Math.min(0.05, duration), 2_400);
+    this.#membrane(context, startTime, strength, frequency * endRatio, duration,
+      (1.08 / endRatio - 1) * 0.38, 0.52, 0.33, 2_400 + frequency);
   }
 
   #stick(context: AudioContext, startTime: number, strength: number, frequency: number, duration: number): void {
@@ -478,18 +548,22 @@ export class WebAudioDrumSynth {
     gain.gain.setValueAtTime(Math.max(0.0001, 0.3 * strength), startTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.9);
     gain.connect(this.#destination(context));
-    const oscillators = [frequency, frequency * 1.61].map((value, index) => {
+    const oscillators = [frequency, frequency * 2.12, frequency * 3.48].map((value, index) => {
       const oscillator = context.createOscillator();
-      oscillator.type = index === 0 ? "triangle" : "sine";
       oscillator.frequency.value = value;
-      oscillator.connect(gain);
+      const mode = context.createGain();
+      mode.gain.setValueAtTime([0.77, 0.25, 0.1][index]!, startTime);
+      mode.gain.setTargetAtTime(0.0001, startTime, duration / (3 + index * 3));
+      oscillator.connect(mode);
+      mode.connect(gain);
       this.#track(oscillator);
       oscillator.start(startTime);
       oscillator.stop(startTime + duration);
-      return oscillator;
+      return { oscillator, mode };
     });
-    oscillators[0]?.addEventListener("ended", () => {
-      for (const oscillator of oscillators) oscillator.disconnect();
+    this.#noiseBurst(context, startTime, strength * 0.15, 0.017, 2_350 + frequency * 0.65);
+    oscillators[0]?.oscillator.addEventListener("ended", () => {
+      for (const { oscillator, mode } of oscillators) { oscillator.disconnect(); mode.disconnect(); }
       gain.disconnect();
     });
   }
@@ -506,41 +580,29 @@ export class WebAudioDrumSynth {
     gain.gain.setValueAtTime(Math.max(0.0001, level * strength), startTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.97);
     gain.connect(this.#destination(context));
-    const oscillators = frequencies.map((frequency, index) => {
+    const oscillators = frequencies.filter((frequency) => frequency < context.sampleRate * 0.45).map((frequency, index) => {
       const oscillator = context.createOscillator();
-      oscillator.type = index === 0 ? "sine" : "triangle";
       oscillator.frequency.value = frequency;
-      oscillator.connect(gain);
+      const mode = context.createGain();
+      mode.gain.setValueAtTime(1 / (1 + index * (2 - strength)), startTime);
+      mode.gain.setTargetAtTime(0.0001, startTime, duration / (3 + index * 2.4));
+      oscillator.connect(mode);
+      mode.connect(gain);
       this.#track(oscillator);
       oscillator.start(startTime);
       oscillator.stop(startTime + duration);
-      return oscillator;
+      return { oscillator, mode };
     });
-    oscillators[0]?.addEventListener("ended", () => {
-      for (const oscillator of oscillators) oscillator.disconnect();
+    if (oscillators.length === 0) gain.disconnect();
+    this.#noiseBurst(context, startTime, strength * 0.13, 0.02, frequencies[0]! * 1.6);
+    oscillators[0]?.oscillator.addEventListener("ended", () => {
+      for (const { oscillator, mode } of oscillators) { oscillator.disconnect(); mode.disconnect(); }
       gain.disconnect();
     });
   }
 
   #cowbell(context: AudioContext, startTime: number, strength: number): void {
-    const gain = context.createGain();
-    gain.gain.setValueAtTime(Math.max(0.0001, 0.24 * strength), startTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.46);
-    gain.connect(this.#destination(context));
-    const oscillators = [540, 800].map((frequency) => {
-      const oscillator = context.createOscillator();
-      oscillator.type = "square";
-      oscillator.frequency.value = frequency;
-      oscillator.connect(gain);
-      this.#track(oscillator);
-      oscillator.start(startTime);
-      oscillator.stop(startTime + 0.48);
-      return oscillator;
-    });
-    oscillators[0]?.addEventListener("ended", () => {
-      for (const oscillator of oscillators) oscillator.disconnect();
-      gain.disconnect();
-    });
+    this.#bell(context, startTime, strength, [548, 814, 1_341, 1_957, 2_681], 0.48, 0.27);
   }
 
   #tambourine(context: AudioContext, startTime: number, strength: number): void {
@@ -559,13 +621,13 @@ export class WebAudioDrumSynth {
     const noise = context.createBufferSource();
     const bandpass = context.createBiquadFilter();
     const gain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, duration);
+    this.#prepareNoise(context, noise);
     bandpass.type = "bandpass";
-    bandpass.frequency.value = centerFrequency;
+    bandpass.frequency.value = Math.min(context.sampleRate * 0.45, centerFrequency * (0.77 + strength * 0.23));
     bandpass.Q.value = 0.8;
     gain.gain.setValueAtTime(0.0001, startTime);
     for (let index = 0; index < pulses; index += 1) {
-      const pulseStart = startTime + (index / pulses) * duration;
+      const pulseStart = startTime + ((index + 0.16 * Math.sin(index * 2.35)) / pulses) * duration;
       gain.gain.setValueAtTime(Math.max(0.0001, 0.28 * strength * (1 - index / (pulses * 1.3))), pulseStart);
       gain.gain.exponentialRampToValueAtTime(0.0001, pulseStart + duration / pulses * 0.65);
     }
@@ -573,7 +635,7 @@ export class WebAudioDrumSynth {
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, duration);
     noise.onended = () => { noise.disconnect(); bandpass.disconnect(); gain.disconnect(); };
   }
 
@@ -581,8 +643,8 @@ export class WebAudioDrumSynth {
     const oscillator = context.createOscillator();
     const gain = context.createGain();
     oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(frequency * 0.98, startTime);
-    oscillator.frequency.linearRampToValueAtTime(frequency * 1.02, startTime + duration * 0.65);
+    oscillator.frequency.setValueAtTime(frequency * 0.93, startTime);
+    oscillator.frequency.setTargetAtTime(frequency * (0.99 + strength * 0.022), startTime, 0.011);
     gain.gain.setValueAtTime(0.0001, startTime);
     gain.gain.linearRampToValueAtTime(Math.max(0.0001, 0.22 * strength), startTime + 0.012);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
@@ -592,27 +654,28 @@ export class WebAudioDrumSynth {
     oscillator.start(startTime);
     oscillator.stop(startTime + duration);
     oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+    this.#noiseBurst(context, startTime, strength * 0.16, Math.min(0.075, duration), frequency * 1.45);
   }
 
   #guiro(context: AudioContext, startTime: number, strength: number, duration: number, pulses: number): void {
     const noise = context.createBufferSource();
     const bandpass = context.createBiquadFilter();
     const gain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, duration);
+    this.#prepareNoise(context, noise);
     bandpass.type = "bandpass";
     bandpass.frequency.value = 2_900;
-    bandpass.Q.value = 5;
+    bandpass.Q.value = 2.5;
     gain.gain.setValueAtTime(0.0001, startTime);
     for (let index = 0; index < pulses; index += 1) {
-      const pulseStart = startTime + index * duration / pulses;
-      gain.gain.setValueAtTime(Math.max(0.0001, 0.24 * strength), pulseStart);
+      const pulseStart = startTime + ((index + 0.18 * Math.sin(index * 1.8)) / pulses) * duration;
+      gain.gain.setValueAtTime(0.24 * strength * (0.62 + 0.38 * Math.cos(index * 0.9) ** 2), pulseStart);
       gain.gain.exponentialRampToValueAtTime(0.0001, pulseStart + duration / pulses * 0.5);
     }
     noise.connect(bandpass);
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, duration);
     noise.onended = () => { noise.disconnect(); bandpass.disconnect(); gain.disconnect(); };
   }
 
@@ -624,19 +687,31 @@ export class WebAudioDrumSynth {
     endFrequency: number,
     duration: number,
   ): void {
-    const oscillator = context.createOscillator();
     const gain = context.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(startFrequency, startTime);
-    oscillator.frequency.exponentialRampToValueAtTime(endFrequency, startTime + duration * 0.72);
-    gain.gain.setValueAtTime(Math.max(0.0001, 0.32 * strength), startTime);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(0.34 * strength, startTime + 0.009);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-    oscillator.connect(gain);
     gain.connect(this.#destination(context));
-    this.#track(oscillator);
-    oscillator.start(startTime);
-    oscillator.stop(startTime + duration);
-    oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+    for (const [index, level] of [0.75, 0.29, 0.11].entries()) {
+      const oscillator = context.createOscillator();
+      const partialGain = context.createGain();
+      const harmonic = index + 1;
+      oscillator.frequency.setValueAtTime(startFrequency * harmonic, startTime);
+      oscillator.frequency.exponentialRampToValueAtTime(endFrequency * harmonic, startTime + duration * 0.56);
+      oscillator.frequency.exponentialRampToValueAtTime(endFrequency * harmonic * 0.91, startTime + duration * 0.9);
+      partialGain.gain.value = level;
+      oscillator.connect(partialGain);
+      partialGain.connect(gain);
+      this.#track(oscillator);
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        partialGain.disconnect();
+        if (index === 0) gain.disconnect();
+      };
+      oscillator.start(startTime);
+      oscillator.stop(startTime + duration);
+    }
+    this.#noiseBurst(context, startTime, strength * 0.24, Math.min(0.09, duration), 1_400);
   }
 
   #vibraslap(context: AudioContext, startTime: number, strength: number): void {
@@ -656,9 +731,9 @@ export class WebAudioDrumSynth {
     const noise = context.createBufferSource();
     const bandpass = context.createBiquadFilter();
     const gain = context.createGain();
-    noise.buffer = this.#noiseBuffer(context, duration);
+    this.#prepareNoise(context, noise);
     bandpass.type = "bandpass";
-    bandpass.frequency.value = frequency;
+    bandpass.frequency.value = Math.min(context.sampleRate * 0.45, frequency);
     bandpass.Q.value = 1.2;
     gain.gain.setValueAtTime(Math.max(0.0001, 0.25 * strength), startTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration * 0.95);
@@ -666,21 +741,37 @@ export class WebAudioDrumSynth {
     bandpass.connect(gain);
     gain.connect(this.#destination(context));
     this.#track(noise);
-    noise.start(startTime);
+    this.#startNoise(noise, startTime, duration);
     noise.onended = () => { noise.disconnect(); bandpass.disconnect(); gain.disconnect(); };
   }
 
-  #noiseBuffer(context: AudioContext, durationSeconds: number): AudioBuffer {
-    const frameCount = Math.ceil(context.sampleRate * durationSeconds);
+  #prepareNoise(context: BaseAudioContext, source: AudioBufferSourceNode): void {
+    const cached = drumNoiseBuffers.get(context);
+    if (cached) {
+      source.buffer = cached;
+      return;
+    }
+    const frameCount = Math.ceil(context.sampleRate * 3);
     const buffer = context.createBuffer(1, frameCount, context.sampleRate);
     const channel = buffer.getChannelData(0);
     let previous = 0;
+    let seed = 0x8c5d_7b13;
     for (let index = 0; index < frameCount; index += 1) {
-      const white = Math.random() * 2 - 1;
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      const white = seed / 0xffff_ffff * 2 - 1;
       previous = previous * 0.18 + white * 0.82;
       channel[index] = previous;
     }
-    return buffer;
+    drumNoiseBuffers.set(context, buffer);
+    source.buffer = buffer;
+  }
+
+  #startNoise(source: AudioBufferSourceNode, startTime: number, duration: number): void {
+    const length = source.buffer!.duration;
+    const availableOffset = length - duration;
+    source.loop = availableOffset <= 0;
+    const offset = (startTime * 0.173 + duration * 1.37) % (source.loop ? length : availableOffset);
+    source.start(startTime, offset, duration);
   }
 
   #destination(context: AudioContext): AudioNode {

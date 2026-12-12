@@ -58,7 +58,7 @@ export function sharedNoiseBuffer(context: BaseAudioContext): AudioBuffer {
   const cached = noiseBuffers.get(context);
   if (cached) return cached;
 
-  const frameCount = Math.ceil(context.sampleRate * 0.16);
+  const frameCount = Math.ceil(context.sampleRate * 2);
   const buffer = context.createBuffer(1, frameCount, context.sampleRate);
   const channel = buffer.getChannelData(0);
   let seed = 0x5f37_59df;
@@ -78,6 +78,7 @@ export function connectBody(
 ): {
   readonly input: GainNode;
   readonly lowpass: BiquadFilterNode;
+  readonly filters: readonly BiquadFilterNode[];
   readonly output: AudioNode;
   readonly nodes: readonly AudioNode[];
 } {
@@ -89,6 +90,7 @@ export function connectBody(
   input.connect(lowpass);
 
   const nodes: AudioNode[] = [input, lowpass];
+  const filters = [lowpass];
   let output: AudioNode = lowpass;
   for (const definition of bodyFilters) {
     const filter = context.createBiquadFilter();
@@ -99,9 +101,10 @@ export function connectBody(
     output.connect(filter);
     output = filter;
     nodes.push(filter);
+    filters.push(filter);
   }
   output.connect(destination);
-  return { input, lowpass, output, nodes };
+  return { input, lowpass, filters, output, nodes };
 }
 
 export function scheduleGainEnvelope(
@@ -112,29 +115,37 @@ export function scheduleGainEnvelope(
   attackScale = 1,
   decayScale = 1,
   sustainScale = 1,
+  attackShape: "exponential" | "linear" = "exponential",
 ): void {
-  const safePeak = Math.max(0.0001, peak);
+  const silence = 0.000001;
+  const safePeak = Math.max(silence, peak);
   const attackSeconds = Math.max(0.001, timing.attackSeconds * attackScale);
   const decaySeconds = Math.max(0.02, timing.decaySeconds * decayScale);
   const attackEnd = startTime + attackSeconds;
   const decayEnd = attackEnd + decaySeconds;
-  const sustain = Math.max(0.0001, safePeak * timing.sustainLevel * sustainScale);
-  parameter.setValueAtTime(0.0001, startTime);
+  const sustain = Math.max(silence, safePeak * timing.sustainLevel * sustainScale);
+  parameter.setValueAtTime(silence, startTime);
+  const rampAttack = (level: number, end: number) => {
+    if (attackShape === "linear") parameter.linearRampToValueAtTime(level, end);
+    else parameter.exponentialRampToValueAtTime(level, end);
+  };
 
   if (timing.releaseStart <= attackEnd) {
     const progress = clamp((timing.releaseStart - startTime) / attackSeconds, 0, 1);
-    const releaseLevel = 0.0001 * (safePeak / 0.0001) ** progress;
-    parameter.exponentialRampToValueAtTime(Math.max(0.0001, releaseLevel), timing.releaseStart);
+    const releaseLevel = attackShape === "linear"
+      ? silence + (safePeak - silence) * progress
+      : silence * (safePeak / silence) ** progress;
+    rampAttack(Math.max(silence, releaseLevel), timing.releaseStart);
   } else {
-    parameter.exponentialRampToValueAtTime(safePeak, attackEnd);
+    rampAttack(safePeak, attackEnd);
     if (timing.releaseStart <= decayEnd) {
       const progress = clamp((timing.releaseStart - attackEnd) / decaySeconds, 0, 1);
       const releaseLevel = safePeak * (sustain / safePeak) ** progress;
-      parameter.exponentialRampToValueAtTime(Math.max(0.0001, releaseLevel), timing.releaseStart);
+      parameter.exponentialRampToValueAtTime(Math.max(silence, releaseLevel), timing.releaseStart);
     } else {
       parameter.exponentialRampToValueAtTime(sustain, decayEnd);
       parameter.setValueAtTime(sustain, timing.releaseStart);
     }
   }
-  parameter.exponentialRampToValueAtTime(0.0001, timing.endTime);
+  parameter.exponentialRampToValueAtTime(silence, timing.endTime);
 }

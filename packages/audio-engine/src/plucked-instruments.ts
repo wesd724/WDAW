@@ -1,3 +1,5 @@
+import { BASS_SPECTRA } from "./acoustic-reference-data";
+import { energyNormalization, orchestralAmplitude } from "./acoustic-spectrum";
 import type { ScheduledInstrumentVoice } from "./scheduled-voice";
 import type { SynthPresetId } from "./synth-presets";
 import {
@@ -85,12 +87,42 @@ const PROFILES: Readonly<Record<PluckedPresetId, PluckedProfile>> = {
 };
 
 const bufferCaches = new WeakMap<BaseAudioContext, Map<string, AudioBuffer>>();
+const MAX_RENDER_SECONDS = 8;
 
 function presetSeed(presetId: PluckedPresetId): number {
   switch (presetId) {
     case "harpsichord": return 0xa321_9857;
     case "acoustic-bass": return 0x67d4_21af;
     case "plucked-string": return 0xd85b_40c3;
+  }
+}
+
+function matchBassExcitation(ring: Float32Array, pitch: number, strike: number): void {
+  // 피치가 낮은 현도 첫 몇 배음이 충분히 들리도록 초기 변위만 보정합니다.
+  // 지연선과 손실 필터가 이후의 조율과 감쇠를 계산합니다.
+  const influence = 0.5 * Math.max(0, Math.min(1, (pitch - 21) / 7, (60 - pitch) / 8));
+  if (influence === 0) return;
+  const amplitudes = Array.from({ length: Math.min(6, Math.floor((ring.length - 1) / 2)) }, (_, index) => {
+    const harmonic = index + 1;
+    return orchestralAmplitude(BASS_SPECTRA, pitch, index)
+      * (0.62 + strike * 0.38) ** Math.log2(harmonic);
+  });
+  const normalization = energyNormalization(amplitudes);
+  for (const [index, target] of amplitudes.entries()) {
+    const harmonic = index + 1;
+    const angle = 2 * Math.PI * harmonic / ring.length;
+    let real = 0;
+    let imaginary = 0;
+    for (let sample = 0; sample < ring.length; sample += 1) {
+      real += ring[sample]! * Math.cos(sample * angle);
+      imaginary += ring[sample]! * Math.sin(sample * angle);
+    }
+    const amplitude = 2 * Math.hypot(real, imaginary) / ring.length;
+    const phase = Math.atan2(imaginary, real);
+    const delta = influence * (0.43 * target * normalization - amplitude);
+    for (let sample = 0; sample < ring.length; sample += 1) {
+      ring[sample] = ring[sample]! + delta * Math.cos(sample * angle - phase);
+    }
   }
 }
 
@@ -104,8 +136,9 @@ function stringBuffer(
   frequency: number,
   durationSeconds: number,
 ): AudioBuffer {
-  const durationBucket = Math.ceil(Math.max(0.5, durationSeconds) * 2) / 2;
+  const durationBucket = Math.min(MAX_RENDER_SECONDS, Math.ceil(Math.max(0.5, durationSeconds) * 2) / 2);
   const velocityBucket = Math.round(velocity * 7);
+  const strike = velocityBucket / 7;
   const key = `${presetId}:${pitch}:${velocityBucket}:${courseIndex}:${durationBucket}`;
   let cache = bufferCaches.get(context);
   if (!cache) {
@@ -116,7 +149,20 @@ function stringBuffer(
   if (cached) return cached;
 
   const frameCount = Math.ceil(durationBucket * context.sampleRate);
-  const delayLength = Math.max(3, Math.round(context.sampleRate / frequency - 0.5));
+  const angularFrequency = 2 * Math.PI * frequency / context.sampleRate;
+  // 베이스를 실제 음역보다 높게 연주해도 손실 필터가 기본음까지 지우지 않도록 합니다.
+  const loopCutoff = presetId === "acoustic-bass"
+    ? Math.min(context.sampleRate * 0.4, Math.max(profile.loopCutoff, frequency * 5))
+    : profile.loopCutoff;
+  const loopCoefficient = 1 - Math.exp(-2 * Math.PI * loopCutoff / context.sampleRate);
+  const pole = 1 - loopCoefficient;
+  const filterDelay = Math.atan2(pole * Math.sin(angularFrequency), 1 - pole * Math.cos(angularFrequency)) / angularFrequency;
+  const idealDelay = context.sampleRate / frequency - 0.5 - filterDelay;
+  const delayLength = Math.max(3, Math.floor(idealDelay));
+  // 평균·손실 필터의 위상 지연과 정수 버퍼의 잔여 지연을 기본음에서 보정한다.
+  const fractionalDelay = Math.max(0, idealDelay - delayLength);
+  const tanRatio = Math.tan(angularFrequency * fractionalDelay / 2) / Math.tan(angularFrequency / 2);
+  const allpass = (1 - tanRatio) / (1 + tanRatio);
   const ring = new Float32Array(delayLength);
   const raw = new Float32Array(delayLength);
   let seed = (presetSeed(presetId)
@@ -129,31 +175,47 @@ function stringBuffer(
     seed ^= seed >>> 17;
     seed ^= seed << 5;
     const noise = (seed >>> 0) / 0xffff_ffff * 2 - 1;
-    excitationState += profile.excitationBrightness * (noise - excitationState);
+    excitationState += profile.excitationBrightness * (0.57 + 0.43 * strike) * (noise - excitationState);
     raw[index] = excitationState;
   }
   const pickOffset = Math.max(1, Math.round(delayLength * profile.pickPosition));
+  const pickPhase = pickOffset / delayLength;
+  const displacementMix = presetId === "acoustic-bass" ? 0.74 : presetId === "plucked-string" ? 0.44 : 0.23;
+  let mean = 0;
   for (let index = 0; index < delayLength; index += 1) {
     const combed = raw[index]! - raw[(index + pickOffset) % delayLength]! * 0.72;
-    ring[index] = combed * (0.38 + velocity ** 1.25 * 0.62);
+    const phase = index / delayLength;
+    const displacement = phase < pickPhase ? phase / pickPhase : (1 - phase) / (1 - pickPhase);
+    ring[index] = (combed * (1 - displacementMix) + (displacement - 0.5) * displacementMix)
+      * (0.58 + strike * 0.42);
+    mean += ring[index]!;
   }
+  for (let index = 0; index < delayLength; index += 1) ring[index] = ring[index]! - mean / delayLength;
+  if (presetId === "acoustic-bass") matchBassExcitation(ring, pitch, strike);
 
   const buffer = context.createBuffer(1, frameCount, context.sampleRate);
   const output = buffer.getChannelData(0);
-  const loopCoefficient = 1 - Math.exp(-2 * Math.PI * profile.loopCutoff / context.sampleRate);
   const feedback = Math.max(
     0.94,
     profile.loopFeedback - Math.max(0, pitch - 60) * 0.00004,
   );
   let filterState = 0;
   let ringIndex = 0;
+  let previous = ring[delayLength - 1]!;
+  let allpassInput = 0;
+  let allpassOutput = 0;
+  const fadeFrames = Math.ceil(context.sampleRate * 0.15);
   for (let frame = 0; frame < frameCount; frame += 1) {
     const current = ring[ringIndex]!;
-    const next = ring[(ringIndex + 1) % delayLength]!;
-    const averaged = (current + next) * 0.5;
+    const averaged = (current + previous) * 0.5;
+    previous = current;
     filterState += loopCoefficient * (averaged - filterState);
-    ring[ringIndex] = filterState * feedback;
-    output[frame] = current;
+    const corrected = fractionalDelay < 0.0001 ? filterState : allpass * (filterState - allpassOutput) + allpassInput;
+    allpassInput = filterState;
+    allpassOutput = corrected;
+    ring[ringIndex] = corrected * feedback;
+    const fade = durationBucket === MAX_RENDER_SECONDS ? Math.min(1, (frameCount - 1 - frame) / fadeFrames) : 1;
+    output[frame] = current * fade;
     ringIndex = (ringIndex + 1) % delayLength;
   }
   cache.set(key, buffer);

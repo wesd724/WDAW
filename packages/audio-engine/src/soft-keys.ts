@@ -293,23 +293,33 @@ export class WebAudioSynth {
     );
     const oscillators: OscillatorNode[] = [];
     const gains: GainNode[] = [];
+    const tone = context.createBiquadFilter();
+    const lead = this.presetId === "analog-lead";
+    const cutoff = (lead ? 1_650 : 980) + frequency * 1.25 + (lead ? 4_000 : 1_700) * timing.velocity ** 2;
+    tone.type = "lowpass";
+    tone.Q.value = lead ? 0.94 : 0.45;
+    tone.frequency.setValueAtTime(Math.min(context.sampleRate * 0.45, cutoff), startTime);
+    tone.frequency.setTargetAtTime(Math.min(context.sampleRate * 0.45, cutoff * (lead ? 0.64 : 0.79)), startTime, lead ? 0.13 : 0.47);
+    tone.connect(this.#master ?? context.destination);
 
     for (const partial of preset.partials) {
+      if (frequency * partial.ratio >= context.sampleRate * 0.45) continue;
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       const peakGain = Math.max(0.0001, velocityGain * partial.level);
       oscillator.type = partial.waveform;
       oscillator.frequency.setValueAtTime(frequency * partial.ratio, startTime);
-      scheduleGainEnvelope(gain.gain, startTime, peakGain, timing);
+      scheduleGainEnvelope(gain.gain, startTime, peakGain, timing, 1, 1, 1, lead ? "exponential" : "linear");
       oscillator.connect(gain);
-      gain.connect(this.#master ?? context.destination);
+      gain.connect(tone);
       oscillator.start(startTime);
       oscillator.stop(timing.endTime);
       oscillators.push(oscillator);
       gains.push(gain);
     }
 
-    this.#trackVoice(oscillators, gains);
+    if (oscillators.length > 0) this.#trackVoice(oscillators, [tone, ...gains]);
+    else tone.disconnect();
     return pedalHoldSeconds + timing.releaseSeconds;
   }
 

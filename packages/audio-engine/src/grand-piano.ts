@@ -1,6 +1,7 @@
+import { energyNormalization, partialFilterCompensation, pianoAmplitude, pianoDecayRate } from "./acoustic-spectrum";
 import type { ScheduledInstrumentVoice } from "./scheduled-voice";
 import type { SynthEnvelopeSettings, SynthPresetId } from "./synth-presets";
-import { scheduleGainEnvelope, voiceTiming } from "./modeled-voice";
+import { scheduleGainEnvelope, sharedNoiseBuffer, voiceTiming } from "./modeled-voice";
 
 export type GrandPianoCharacter = "grand" | "soft" | "bright";
 
@@ -15,12 +16,11 @@ export interface GrandPianoVoiceOptions {
 }
 
 interface PianoProfile {
-  readonly partialLevels: readonly number[];
-  readonly partialDecayRates: readonly number[];
   readonly stiffness: number;
   readonly stiffnessPitchScale: number;
   readonly stringSpreadCents: number;
-  readonly velocityBrightness: number;
+  readonly voicingTilt: number;
+  readonly decayScale: number;
   readonly hammerNoise: number;
   readonly hammerHighpass: number;
   readonly hammerLowpass: number;
@@ -37,12 +37,11 @@ interface PianoProfile {
 // 같은 가산 합성 구조 안에서도 해머, 현, 감쇠, 울림판 특성을 서로 다르게 계산합니다.
 const PROFILES: Readonly<Record<GrandPianoCharacter, PianoProfile>> = {
   grand: {
-    partialLevels: [1, 0.54, 0.34, 0.215, 0.132, 0.079, 0.045, 0.024],
-    partialDecayRates: [0.42, 0.72, 1.08, 1.5, 2.02, 2.65, 3.4, 4.3],
     stiffness: 0.000055,
     stiffnessPitchScale: 0.0000015,
     stringSpreadCents: 0.62,
-    velocityBrightness: 0.9,
+    voicingTilt: 0,
+    decayScale: 1,
     hammerNoise: 0.17,
     hammerHighpass: 260,
     hammerLowpass: 10_500,
@@ -57,17 +56,16 @@ const PROFILES: Readonly<Record<GrandPianoCharacter, PianoProfile>> = {
     outputGain: 0.07,
   },
   soft: {
-    partialLevels: [1, 0.065, 0.013, 0.0025, 0.0006],
-    partialDecayRates: [0.31, 1.05, 2.1, 3.6, 5.2],
     stiffness: 0.00004,
     stiffnessPitchScale: 0.0000008,
     stringSpreadCents: 0.14,
-    velocityBrightness: 0.42,
+    voicingTilt: -0.8,
+    decayScale: 0.83,
     hammerNoise: 0.038,
     hammerHighpass: 70,
     hammerLowpass: 1_850,
     hammerSeconds: 0.082,
-    toneCutoff: 2_750,
+    toneCutoff: 5_800,
     bodyFilters: [
       { frequency: 96, gain: 3.8, q: 0.68 },
       { frequency: 315, gain: 2.4, q: 0.78 },
@@ -77,12 +75,11 @@ const PROFILES: Readonly<Record<GrandPianoCharacter, PianoProfile>> = {
     outputGain: 0.11,
   },
   bright: {
-    partialLevels: [1, 0.92, 0.72, 0.54, 0.39, 0.275, 0.185, 0.12, 0.075, 0.044],
-    partialDecayRates: [0.62, 1.15, 1.85, 2.7, 3.75, 5, 6.4, 8, 9.8, 12],
     stiffness: 0.00007,
     stiffnessPitchScale: 0.0000019,
     stringSpreadCents: 1.08,
-    velocityBrightness: 1.55,
+    voicingTilt: 0.58,
+    decayScale: 1.12,
     hammerNoise: 0.3,
     hammerHighpass: 1_300,
     hammerLowpass: 17_500,
@@ -94,7 +91,7 @@ const PROFILES: Readonly<Record<GrandPianoCharacter, PianoProfile>> = {
       { frequency: 1_650, gain: 2.1, q: 0.92 },
       { frequency: 3_400, gain: 3.2, q: 0.78 },
     ],
-    outputGain: 0.046,
+    outputGain: 0.064,
   },
 };
 
@@ -109,26 +106,6 @@ export function pianoCharacterForPreset(presetId: SynthPresetId): GrandPianoChar
 
 function midiFrequency(pitch: number): number {
   return 440 * 2 ** ((pitch - 69) / 12);
-}
-
-function hammerNoiseBuffer(
-  context: BaseAudioContext,
-  pitch: number,
-  character: GrandPianoCharacter,
-): AudioBuffer {
-  const durationSeconds = 0.15;
-  const frameCount = Math.ceil(context.sampleRate * durationSeconds);
-  const buffer = context.createBuffer(1, frameCount, context.sampleRate);
-  const channel = buffer.getChannelData(0);
-  const characterSeed = character === "soft" ? 0x31c8_5a17 : character === "bright" ? 0xa9e3_72d1 : 0x6d2b_79f5;
-  let state = (characterSeed ^ Math.imul(pitch, 0x45d9_f3b)) >>> 0;
-  for (let index = 0; index < frameCount; index += 1) {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    channel[index] = (state >>> 0) / 0xffff_ffff * 2 - 1;
-  }
-  return buffer;
 }
 
 /**
@@ -168,6 +145,7 @@ export class GrandPianoEngine {
     const toneFilter = context.createBiquadFilter();
     const stereoPosition = context.createStereoPanner();
     const voiceEnvelope = context.createGain();
+    const bodyFilters = [toneFilter];
     toneFilter.type = "lowpass";
     toneFilter.frequency.value = Math.min(
       context.sampleRate * 0.45,
@@ -187,38 +165,45 @@ export class GrandPianoEngine {
       bodyOutput.connect(filter);
       bodyOutput = filter;
       nodes.push(filter);
+      bodyFilters.push(filter);
     }
     bodyOutput.connect(stereoPosition);
     stereoPosition.connect(voiceEnvelope);
     voiceEnvelope.connect(this.destination);
     nodes.push(voiceInput, toneFilter, stereoPosition, voiceEnvelope);
 
-    const stringDetunes = pitch < 40
+    const extrapolatedDecay = 2 ** ((pitch - Math.min(96, Math.max(36, pitch))) / 36);
+    const stringDetunes = pitch < 35
       ? [0]
-      : pitch < 76
+      : pitch < 55
         ? [-profile.stringSpreadCents * 0.5, profile.stringSpreadCents * 0.5]
         : [-profile.stringSpreadCents, 0, profile.stringSpreadCents];
     const stringNormalization = 1 / Math.sqrt(stringDetunes.length);
-    for (const [index, level] of profile.partialLevels.entries()) {
+    const partials = Array.from({ length: 16 }, (_, index) => {
       const harmonic = index + 1;
-      const ratio = harmonic * Math.sqrt(1 + stiffness * harmonic * harmonic);
-      const partialFrequency = frequency * ratio;
-      if (partialFrequency >= context.sampleRate * 0.45) break;
-      const velocityTilt = harmonic === 1
-        ? 1
-        : Math.max(0.18, 1 + (velocityRatio - 0.68) * profile.velocityBrightness * harmonic * 0.34);
-      const naturalDecayRate = profile.partialDecayRates[index]
-        ?? profile.partialDecayRates[profile.partialDecayRates.length - 1]!;
-      for (const detune of stringDetunes) {
+      const ratio = harmonic * Math.sqrt((1 + stiffness * harmonic * harmonic) / (1 + stiffness));
+      return { index, frequency: frequency * ratio, level: pianoAmplitude(pitch, velocityRatio, index) * harmonic ** profile.voicingTilt };
+    }).filter((part) => part.frequency < context.sampleRate * 0.45 && (part.index === 0 || part.level >= 0.006));
+    // 그랜드 녹음의 스펙트럼에는 이미 해머와 울림판의 영향이 포함됩니다.
+    // 소프트·브라이트는 별도 캐릭터이므로 고유 울림판 응답을 그대로 둡니다.
+    const compensation = this.character === "grand"
+      ? partialFilterCompensation(context.sampleRate, partials.map((part) => part.frequency), bodyFilters)
+      : undefined;
+    const normalization = energyNormalization(partials.map((part) => part.level));
+    for (const [position, { index, frequency: partialFrequency, level }] of partials.entries()) {
+      const naturalDecayRate = pianoDecayRate(pitch, index) * extrapolatedDecay * profile.decayScale;
+      for (const [stringIndex, detune] of stringDetunes.entries()) {
         const oscillator = context.createOscillator();
         const partialGain = context.createGain();
         const peak = Math.max(
           0.000001,
-          level * velocityTilt * stringNormalization * profile.outputGain * velocityRatio * outputGain,
+          level * normalization * (compensation?.[position] ?? 1) * stringNormalization
+            * profile.outputGain * velocityRatio * outputGain,
         );
+        const stringDecay = naturalDecayRate * (0.9 + stringIndex * 0.16);
         const naturalLevelAtRelease = Math.max(
           0.000001,
-          peak * Math.exp(-naturalDecayRate * (releaseStart - startTime)),
+          peak * Math.exp(-stringDecay * (releaseStart - startTime)),
         );
         oscillator.type = "sine";
         oscillator.frequency.setValueAtTime(partialFrequency, startTime);
@@ -239,12 +224,12 @@ export class GrandPianoEngine {
     const hammerHighpass = context.createBiquadFilter();
     const hammerLowpass = context.createBiquadFilter();
     const hammerGain = context.createGain();
-    hammer.buffer = hammerNoiseBuffer(context, pitch, this.character);
+    hammer.buffer = sharedNoiseBuffer(context);
     hammerHighpass.type = "highpass";
     hammerHighpass.frequency.value = profile.hammerHighpass;
     hammerHighpass.Q.value = 0.48;
     hammerLowpass.type = "lowpass";
-    hammerLowpass.frequency.value = Math.min(context.sampleRate * 0.45, profile.hammerLowpass);
+    hammerLowpass.frequency.value = Math.min(context.sampleRate * 0.45, profile.hammerLowpass * (0.58 + 0.42 * velocityRatio));
     hammerLowpass.Q.value = 0.42;
     const hammerPeak = Math.max(
       0.000001,
@@ -256,7 +241,7 @@ export class GrandPianoEngine {
     hammerHighpass.connect(hammerLowpass);
     hammerLowpass.connect(hammerGain);
     hammerGain.connect(voiceInput);
-    hammer.start(startTime);
+    hammer.start(startTime, (pitch * 0.031 + startTime * 0.17) % (hammer.buffer.duration - profile.hammerSeconds));
     hammer.stop(startTime + profile.hammerSeconds);
     sources.push(hammer);
     nodes.push(hammerHighpass, hammerLowpass, hammerGain);

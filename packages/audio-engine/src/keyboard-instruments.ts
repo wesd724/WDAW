@@ -31,6 +31,7 @@ function scheduleElectricPianoVoice(
   const modulationDepth = context.createGain();
   const tine = context.createOscillator();
   const tineGain = context.createGain();
+  const damper = context.createGain();
   const velocityEnergy = 0.13 * (0.16 + timing.velocity ** 1.45 * 0.84) * timing.outputGain;
 
   panner.pan.value = clamp((options.pitch - 64) / 78, -0.38, 0.38);
@@ -46,28 +47,33 @@ function scheduleElectricPianoVoice(
     0.82,
   );
 
+  const register = clamp((options.pitch - 45) / 48, 0, 1);
+  const tineFrequency = Math.min(context.sampleRate * 0.42, frequency * (6.98 + register * 0.38));
   carrier.type = "sine";
   carrier.frequency.setValueAtTime(frequency, options.startTime);
   modulator.type = "sine";
-  modulator.frequency.setValueAtTime(frequency * 14, options.startTime);
+  modulator.frequency.setValueAtTime(tineFrequency, options.startTime);
   modulationDepth.gain.setValueAtTime(
-    frequency * (2.4 + timing.velocity ** 1.7 * 7.8),
+    tineFrequency * (0.08 + timing.velocity ** 2 * 0.45) * (1 - register * 0.45),
     options.startTime,
   );
   modulationDepth.gain.exponentialRampToValueAtTime(
-    Math.max(0.001, frequency * (0.08 + timing.velocity * 0.22)),
-    options.startTime + 0.22 + timing.velocity * 0.34,
+    Math.max(0.001, tineFrequency * 0.002),
+    options.startTime + 0.15 + timing.velocity * 0.19,
   );
   modulator.connect(modulationDepth);
   modulationDepth.connect(carrier.frequency);
-  carrier.connect(body.input);
+  damper.gain.setValueAtTime(1, options.startTime);
+  damper.gain.setTargetAtTime(0.025, options.startTime, 0.6 + (1 - register) * 1.2);
+  carrier.connect(damper);
+  damper.connect(body.input);
 
   tine.type = "sine";
   tine.frequency.setValueAtTime(frequency * 2.006, options.startTime);
-  tineGain.gain.setValueAtTime(0.22 + timing.velocity * 0.25, options.startTime);
+  tineGain.gain.setValueAtTime(0.1 + timing.velocity * 0.18, options.startTime);
   tineGain.gain.exponentialRampToValueAtTime(0.0001, options.startTime + 0.32 + timing.velocity * 0.25);
   tine.connect(tineGain);
-  tineGain.connect(body.input);
+  tineGain.connect(damper);
 
   carrier.start(options.startTime);
   carrier.stop(timing.endTime);
@@ -78,7 +84,7 @@ function scheduleElectricPianoVoice(
 
   return {
     sources: [carrier, modulator, tine],
-    nodes: [panner, outputEnvelope, ...body.nodes, modulationDepth, tineGain],
+    nodes: [panner, outputEnvelope, ...body.nodes, modulationDepth, tineGain, damper],
     tailSeconds: options.pedalHoldSeconds + timing.releaseSeconds,
   };
 }
@@ -117,7 +123,7 @@ function scheduleOrganVoice(
   highpass.frequency.value = 42;
   highpass.Q.value = 0.4;
   lowpass.type = "lowpass";
-  lowpass.frequency.value = 7_800 + timing.velocity * 4_200;
+  lowpass.frequency.value = Math.min(context.sampleRate * 0.45, 5_700 + timing.velocity * 2_300);
   lowpass.Q.value = 0.55;
   highpass.connect(lowpass);
   lowpass.connect(panner);
@@ -202,12 +208,12 @@ function scheduleSynthBassVoice(
   const squareGain = context.createGain();
   const subGain = context.createGain();
   const peak = 0.075 * (0.18 + timing.velocity ** 1.35 * 0.82) * timing.outputGain;
-  const filterPeak = Math.min(context.sampleRate * 0.42, 480 + timing.velocity ** 1.5 * 3_900);
-  const filterSustain = 150 + timing.velocity * 620;
+  const filterPeak = Math.min(context.sampleRate * 0.42, 450 + frequency * 1.7 + timing.velocity ** 1.5 * 2_850);
+  const filterSustain = 155 + frequency * 0.75 + timing.velocity * 510;
 
   panner.pan.value = 0;
   filter.type = "lowpass";
-  filter.Q.value = 3.2 + timing.velocity * 3.8;
+  filter.Q.value = 1.9 + timing.velocity * 2.5;
   filter.frequency.setValueAtTime(120, options.startTime);
   filter.frequency.exponentialRampToValueAtTime(filterPeak, options.startTime + Math.max(0.008, timing.attackSeconds));
   filter.frequency.exponentialRampToValueAtTime(

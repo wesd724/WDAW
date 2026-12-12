@@ -37,9 +37,9 @@ const MODAL_PROFILES: Readonly<Record<"celesta" | "bell", ModalProfile>> = {
     transientLevel: 0.018,
     partials: [
       { ratio: 1, level: 1, decaySeconds: 2.4 },
-      { ratio: 2.76, level: 0.36, decaySeconds: 1.35 },
-      { ratio: 5.4, level: 0.16, decaySeconds: 0.78 },
-      { ratio: 8.93, level: 0.062, decaySeconds: 0.46 },
+      { ratio: 2.76, level: 0.29, decaySeconds: 0.58 },
+      { ratio: 5.4, level: 0.13, decaySeconds: 0.26 },
+      { ratio: 8.93, level: 0.044, decaySeconds: 0.13 },
     ],
     bodyFilters: [
       { frequency: 980, gain: 2.6, q: 0.72 },
@@ -89,19 +89,22 @@ function scheduleModalVoice(
     if (partialFrequency >= context.sampleRate * 0.45) continue;
     const oscillator = context.createOscillator();
     const partialGain = context.createGain();
-    const peak = Math.max(0.0001, energy * definition.level);
+    const registerDecay = 2 ** (Math.max(0, options.pitch - 60) / 40);
+    const brightness = definition.ratio === 1 ? 1 : 0.3 + 0.7 * timing.velocity;
+    const peak = Math.max(0.0001, energy * definition.level * brightness);
+    const attackEnd = options.startTime + Math.min(timing.releaseStart - options.startTime, Math.max(0.001, timing.attackSeconds * 0.72));
     const releaseLevel = Math.max(
       0.0001,
-      peak * Math.exp(-(timing.releaseStart - options.startTime) / definition.decaySeconds),
+      peak * Math.exp(-(timing.releaseStart - attackEnd) * registerDecay / definition.decaySeconds),
     );
     oscillator.type = "sine";
     oscillator.frequency.setValueAtTime(partialFrequency, options.startTime);
     partialGain.gain.setValueAtTime(0.0001, options.startTime);
     partialGain.gain.exponentialRampToValueAtTime(
       peak,
-      options.startTime + Math.max(0.001, timing.attackSeconds * 0.72),
+      attackEnd,
     );
-    partialGain.gain.exponentialRampToValueAtTime(releaseLevel, timing.releaseStart);
+    if (attackEnd < timing.releaseStart) partialGain.gain.exponentialRampToValueAtTime(releaseLevel, timing.releaseStart);
     partialGain.gain.exponentialRampToValueAtTime(0.0001, timing.endTime);
     oscillator.connect(partialGain);
     partialGain.connect(body.input);
